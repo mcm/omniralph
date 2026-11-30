@@ -164,8 +164,9 @@ async function delegationIntoOpenTriageSession(
 ): Promise<string | null> {
   const { db, organizationId, tracker } = ralph;
   if (!hasCapability(tracker, "sessions")) return null;
-  const [issue, viewer] = await Promise.all([tracker.getIssue(event.issueId), tracker.getViewer()]);
-  if (event.delegateId !== viewer.id || issue.delegateId !== viewer.id) return null;
+  if (event.delegateId !== (await tracker.getViewer()).id) return null;
+  const issue = await tracker.getIssue(event.issueId);
+  if (issue.delegateId !== event.delegateId) return null;
   if (await getActiveTriageRun(db, organizationId, issue.id)) return null;
   // Runs are keyed by the epic: a story's parent, as `startRun` does.
   const root = issue.parentId ?? issue.id;
