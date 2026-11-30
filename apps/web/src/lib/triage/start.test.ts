@@ -688,6 +688,44 @@ describe.skipIf(!databaseAvailable)("starting triage from an @omniralph /triage 
         expect(linear.activities.filter((a) => a.sessionId === sessionId)).toEqual([]);
       });
 
+      it("starts nothing when Om is no longer the delegate by the time the update is handled", async () => {
+        const issue = ready("ENG-59", "unstarted", "Todo");
+        const { sessionId } = await triaged(issue.id);
+        linear.openSessions.set(issue.id, [sessionId]);
+        await linear.delegation.delegateIssue(issue.id, linear.viewer.id);
+        await linear.delegation.delegateIssue(issue.id, null);
+
+        await send({ kind: "issue_delegate_set", issueId: issue.id, delegateId: linear.viewer.id });
+
+        expect(await db.select().from(ralphRuns)).toEqual([]);
+      });
+
+      it("starts nothing in a finished triage session while a newer triage runs in another", async () => {
+        const issue = ready("ENG-60", "unstarted", "Todo");
+        const finished = await triaged(issue.id);
+        const running = await triaged(issue.id, "running");
+        linear.openSessions.set(issue.id, [running.sessionId, finished.sessionId]);
+
+        await delegatedTo(issue.id);
+
+        expect(await db.select().from(ralphRuns)).toEqual([]);
+        expect(linear.activities.filter((a) => a.sessionId === finished.sessionId)).toEqual([]);
+      });
+
+      it("leaves a run building the issue in another session alone", async () => {
+        const issue = ready("ENG-61", "unstarted", "Todo");
+        await handle(delegation(issue.id));
+        const [building] = await db.select().from(ralphRuns);
+        const { sessionId } = await triaged(issue.id);
+        linear.openSessions.set(issue.id, [sessionId]);
+
+        await delegatedTo(issue.id);
+
+        expect(await db.select().from(ralphRuns)).toEqual([
+          expect.objectContaining({ id: building!.id, status: building!.status }),
+        ]);
+      });
+
       it("starts one run when the delegation is delivered twice", async () => {
         const issue = ready("ENG-58", "unstarted", "Todo");
         const { sessionId } = await triaged(issue.id);
