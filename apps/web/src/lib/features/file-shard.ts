@@ -255,16 +255,23 @@ export async function fileShard(
     }
     const repos = draftRepos(locked, body);
     const firstRepo = repos.get(first.key)!;
-    // The repos to file in: each unfiled draft's, and the first draft's for a parent issue.
+    // The repos to file in: each unfiled draft's, and the first draft's for a parent issue
+    // still to be made. A filed draft's repo isn't checked again: nothing more goes in it.
     const needed = new Set(
       locked.drafts.flatMap((draft) =>
         draft.decision === "approved" && !draft.filed ? [repos.get(draft.key)!] : [],
       ),
     );
-    if (!feature.parentIssue) needed.add(firstRepo);
     const matches = new Map<string, WorkItemMatch>();
     for (const repositoryId of needed) {
       matches.set(repositoryId, await filingTarget(db, organizationId, repositoryId));
+    }
+    if (!feature.parentIssue && !matches.has(firstRepo)) {
+      const provider = matches.values().next().value?.tracker ?? DEFAULT_TRACKER_PROVIDER;
+      const integration = await getIntegration(db, organizationId, provider);
+      if (integration?.featureMapping === "parent-issue") {
+        matches.set(firstRepo, await filingTarget(db, organizationId, firstRepo));
+      }
     }
     const drafts = locked.drafts.map((draft) =>
       draft.decision === "approved" && !draft.filed

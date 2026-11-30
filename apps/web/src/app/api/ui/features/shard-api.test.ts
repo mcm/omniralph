@@ -800,7 +800,7 @@ describe.skipIf(!databaseAvailable)("sharding a feature's plan into reviewed epi
     expect(after.shard!.drafts.map((d) => d.repositoryId)).toEqual([null, null]);
   });
 
-  it("files the rest of a partly failed filing in the repos each draft recorded", async () => {
+  it("files the rest of a partly failed filing in the repos each draft recorded, whatever became of the filed ones", async () => {
     const id = await reviewed();
     await patch(id, "E1", { decision: "approved" });
     await patch(id, "E2", { decision: "approved" });
@@ -827,6 +827,8 @@ describe.skipIf(!databaseAvailable)("sharding a feature's plan into reviewed epi
     ]);
 
     // The retry names no repo: each draft is filed in the one it recorded, E1 not again.
+    // E1's repo has Coding off since, but nothing more is filed in it, so it isn't checked.
+    await setCodingEnabled(db, repositoryId, false);
     const retried = await file(id, { drafts: [] });
     expect(retried.status, JSON.stringify(retried.body)).toBe(200);
     expect(view(retried.body).shard).toMatchObject({ status: "filed", repositoryId });
