@@ -106,6 +106,8 @@ export class FakeLinearGateway implements LinearGateway {
   labelChanges: Array<{ issueId: string; added?: string[]; removed?: string[] }> = [];
   /** Every agent session `sessions.createSessionOnIssue` opened, in order. */
   sessionsCreated: Array<{ issueId: string; sessionId: string }> = [];
+  /** Issue ID -> the sessions `sessions.listOpenSessions` finds on it (none by default). */
+  openSessions = new Map<string, string[]>();
   /** Issue ID -> its comments, oldest first. */
   commentsByIssue = new Map<string, IssueComment[]>();
   /** Upload URL -> the file `uploads.downloadUpload` returns (any other URL: 404). */
@@ -580,6 +582,10 @@ export class FakeLinearGateway implements LinearGateway {
     },
     addExternalUrl: async (sessionId, label, url) => {
       this.urls.push({ sessionId, label, url });
+    },
+    listOpenSessions: async (issueId) => {
+      this.fail("listOpenSessions");
+      return [...(this.openSessions.get(this.find(issueId).id) ?? [])];
     },
   };
   async addComment(issueId: string, body: string) {

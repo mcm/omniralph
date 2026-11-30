@@ -330,6 +330,12 @@ export interface TrackerSessions {
   updatePlan(sessionId: string, plan: PlanStep[]): Promise<void>;
   /** Links a URL (e.g. the run's page) from the session. */
   addExternalUrl(sessionId: string, label: string, url: string): Promise<void>;
+  /**
+   * The app's sessions on the issue that nobody archived or dismissed. The
+   * tracker may reuse one of them when the issue is delegated to the app again, instead of
+   * opening a new session.
+   */
+  listOpenSessions(issueId: string): Promise<string[]>;
 }
 
 /** Delegating issues to an (agent) user, as distinct from assigning them. */

@@ -4,6 +4,7 @@ import {
   claimWebhookDelivery,
   getActiveTriageRun,
   getIntegrationByExternalId,
+  getRunByIssue,
   getRunBySession,
   getTriageRunBySession,
   recordWorkItemChange,
@@ -270,7 +271,8 @@ function initialResult(event: HandledTrackerEvent): DeliveryResult {
     outcome:
       event.kind === "issue_delegated" ||
       event.kind === "issue_mentioned" ||
-      event.kind === "triage_requested"
+      event.kind === "triage_requested" ||
+      event.kind === "issue_delegate_set"
         ? "started_run"
         : "updated_run",
   };
@@ -278,8 +280,9 @@ function initialResult(event: HandledTrackerEvent): DeliveryResult {
 
 /**
  * What a handled event did: the run of its agent session (a ralph or triage run), or the
- * triage run a triage label started. An agent session event that reached no run did
- * nothing; an issue's state change (which may wake several runs) links none.
+ * triage run a triage label started, or the run a new delegate started in Om's open triage
+ * session. An agent session event that reached no run did nothing; an issue's state change
+ * (which may wake several runs) links none.
  */
 async function linearEventResult(
   db: Database,
@@ -305,6 +308,15 @@ async function linearEventResult(
   if (event.kind === "triage_requested") {
     const triage = await getActiveTriageRun(db, organizationId, event.issueId);
     return triage ? { outcome, run: { id: triage.id, kind: "triage" } } : { outcome };
+  }
+  if (event.kind === "issue_delegate_set") {
+    // Only a run in a triage session is this event's: a new session's run is its `created` event's.
+    const ralph = await getRunByIssue(db, organizationId, event.issueId, { activeOnly: true });
+    const inTriageSession =
+      ralph?.trackerSessionId && (await getTriageRunBySession(db, ralph.trackerSessionId));
+    return ralph && inTriageSession
+      ? { outcome, run: { id: ralph.id, kind: ralph.mode } }
+      : { outcome: "ignored", reasonCode: "no_run" };
   }
   return { outcome };
 }

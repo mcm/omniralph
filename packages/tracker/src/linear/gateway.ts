@@ -451,6 +451,7 @@ export class SdkLinearGateway implements LinearGateway {
       this.createActivity(sessionId, content, options),
     updatePlan: (sessionId, plan) => this.updatePlan(sessionId, plan),
     addExternalUrl: (sessionId, label, url) => this.addExternalUrl(sessionId, label, url),
+    listOpenSessions: (issueId) => this.listOpenSessions(issueId),
   };
 
   readonly delegation: TrackerDelegation = {
@@ -1249,6 +1250,43 @@ export class SdkLinearGateway implements LinearGateway {
       `,
       { issueId, url, title: title ?? null },
     );
+  }
+
+  /** Linear leaves archived sessions out of `agentSessions` unless asked; dismissed ones are filtered here. */
+  private async listOpenSessions(issueId: string): Promise<string[]> {
+    const data = await this.findOne("issue", issueId, () =>
+      this.request<{
+        viewer: { id: string };
+        issue: {
+          agentSessions: {
+            nodes: Array<{ id: string; dismissedAt?: string | null; appUser: { id: string } }>;
+          };
+        };
+      }>(
+        /* GraphQL */ `
+          query OpenAgentSessions($id: String!) {
+            viewer {
+              id
+            }
+            issue(id: $id) {
+              agentSessions(first: 50) {
+                nodes {
+                  id
+                  dismissedAt
+                  appUser {
+                    id
+                  }
+                }
+              }
+            }
+          }
+        `,
+        { id: issueId },
+      ),
+    );
+    return data.issue.agentSessions.nodes
+      .filter((s) => s.appUser.id === data.viewer.id && !s.dismissedAt)
+      .map((s) => s.id);
   }
 
   private async createSessionOnIssue(issueId: string): Promise<string> {

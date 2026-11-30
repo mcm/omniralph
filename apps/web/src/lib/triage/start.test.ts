@@ -29,7 +29,7 @@ import {
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PostgresDispatcher } from "@/lib/dispatch/dispatcher";
-import { handleTrackerEvent } from "@/lib/tracker/events";
+import { handleTrackerEvent, type HandledTrackerEvent } from "@/lib/tracker/events";
 import { AGENT_SESSION_MARKER } from "@omniralph/tracker/linear";
 import { WorkItemNotFoundError } from "@/lib/work-items/tracker";
 import { TrackerNotFoundError, type WorkflowStateType } from "@omniralph/tracker";
@@ -584,9 +584,9 @@ describe.skipIf(!databaseAvailable)("starting triage from an @omniralph /triage 
         sessionId,
         issueId,
       });
-      const prompted = (sessionId: string, body = "") =>
+      const send = (event: HandledTrackerEvent) =>
         handleTrackerEvent(
-          { kind: "session_prompted", sessionId, body },
+          event,
           { db, organizationId: orgId, workspaceId: "ws-1" },
           {
             tracker: linear,
@@ -594,6 +594,11 @@ describe.skipIf(!databaseAvailable)("starting triage from an @omniralph /triage 
             adapterFor: () => fakeAdapter,
           },
         );
+      /** The issue delegated to `delegateId` (Om by default) with no agent session event, as Linear does. */
+      const delegatedTo = async (issueId: string, delegateId = linear.viewer.id) => {
+        await linear.delegation.delegateIssue(issueId, delegateId);
+        await send({ kind: "issue_delegate_set", issueId, delegateId });
+      };
 
       it("starts a run of a ready item in that session when Linear opens it again", async () => {
         const issue = ready("ENG-50", "unstarted", "Todo");
@@ -633,18 +638,19 @@ describe.skipIf(!databaseAvailable)("starting triage from an @omniralph /triage 
         ]);
       });
 
-      it("starts a run for an empty prompt once the issue is delegated to Om, then routes replies to it", async () => {
+      it("starts a run in the open triage session when the issue is delegated to Om, then routes replies to it", async () => {
         const issue = ready("ENG-53", "unstarted", "Todo");
         const { run, sessionId } = await triaged(issue.id);
-        await linear.delegation.delegateIssue(issue.id, linear.viewer.id);
+        linear.openSessions.set(issue.id, [sessionId]);
 
-        await prompted(sessionId);
+        await delegatedTo(issue.id);
 
-        const [coding] = await db.select().from(ralphRuns);
-        expect(coding).toMatchObject({ trackerIssueId: issue.id, trackerSessionId: sessionId });
+        expect(await db.select().from(ralphRuns)).toEqual([
+          expect.objectContaining({ trackerIssueId: issue.id, trackerSessionId: sessionId }),
+        ]);
 
         // A reply in the session now goes to the coding run, not to triage.
-        await prompted(sessionId, "Use the v2 API.");
+        await send({ kind: "session_prompted", sessionId, body: "Use the v2 API." });
         expect(await getTriageRunBySession(db, sessionId)).toMatchObject({
           id: run.id,
           status: "completed",
@@ -652,14 +658,45 @@ describe.skipIf(!databaseAvailable)("starting triage from an @omniralph /triage 
         expect(await db.select().from(ralphRuns)).toHaveLength(1);
       });
 
-      it("ignores an empty prompt when the issue isn't delegated to Om", async () => {
+      it("starts nothing when the triage session was archived (Linear opens a new one)", async () => {
         const issue = ready("ENG-54", "unstarted", "Todo");
-        const { sessionId } = await triaged(issue.id);
-        await linear.delegation.delegateIssue(issue.id, "other-agent");
+        await triaged(issue.id);
 
-        await prompted(sessionId);
+        await delegatedTo(issue.id);
 
         expect(await db.select().from(ralphRuns)).toEqual([]);
+      });
+
+      it("starts nothing when the issue is delegated to someone else", async () => {
+        const issue = ready("ENG-56", "unstarted", "Todo");
+        const { sessionId } = await triaged(issue.id);
+        linear.openSessions.set(issue.id, [sessionId]);
+
+        await delegatedTo(issue.id, "other-agent");
+
+        expect(await db.select().from(ralphRuns)).toEqual([]);
+      });
+
+      it("starts nothing when the open session's triage is still running", async () => {
+        const issue = ready("ENG-57", "unstarted", "Todo");
+        const { sessionId } = await triaged(issue.id, "running");
+        linear.openSessions.set(issue.id, [sessionId]);
+
+        await delegatedTo(issue.id);
+
+        expect(await db.select().from(ralphRuns)).toEqual([]);
+        expect(linear.activities.filter((a) => a.sessionId === sessionId)).toEqual([]);
+      });
+
+      it("starts one run when the delegation is delivered twice", async () => {
+        const issue = ready("ENG-58", "unstarted", "Todo");
+        const { sessionId } = await triaged(issue.id);
+        linear.openSessions.set(issue.id, [sessionId]);
+
+        await delegatedTo(issue.id);
+        await send({ kind: "issue_delegate_set", issueId: issue.id, delegateId: linear.viewer.id });
+
+        expect(await db.select().from(ralphRuns)).toHaveLength(1);
       });
 
       it("keeps Om as the delegate when releasing it while a coding run of the issue is active", async () => {

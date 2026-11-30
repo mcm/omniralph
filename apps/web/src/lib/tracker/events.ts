@@ -23,13 +23,7 @@ import { startTriage } from "@/lib/triage/start";
 import { workItemTrackerFor } from "@/lib/work-items/get-tracker";
 import type { WorkItem } from "@/lib/work-items/tracker";
 import { getTrackerGateway } from "./client";
-import {
-  hasCapability,
-  type HandledTrackerEvent,
-  type IssueSummary,
-  type TrackerGateway,
-  type Viewer,
-} from "@omniralph/tracker";
+import { hasCapability, type HandledTrackerEvent, type TrackerGateway } from "@omniralph/tracker";
 
 export type { HandledTrackerEvent } from "@omniralph/tracker";
 
@@ -101,8 +95,8 @@ async function startDelegatedRun(event: SessionCreatedEvent, ralph: RalphDeps): 
  * delegation reads the work item's readiness first and triages an item that needs
  * refining (in the delegation's own session) instead of building it. When the work item
  * can't be read, the delegation starts a run as before. Triage's own sessions are left
- * alone while triage runs; a finished triage session the tracker opens again is a delegation
- * into it (the tracker reusing Om's existing session on the issue), which builds a ready item
+ * alone while triage runs; a delegation into a finished triage session (the tracker reusing
+ * Om's open session on the issue, see `delegationIntoOpenTriageSession`) builds a ready item
  * there and says what is still open otherwise.
  */
 async function startSession(event: SessionCreatedEvent, ralph: RalphDeps): Promise<void> {
@@ -147,37 +141,34 @@ async function startSession(event: SessionCreatedEvent, ralph: RalphDeps): Promi
 }
 
 /**
- * A delegation the tracker sent as an empty prompt into a finished triage session (should it
- * reuse Om's existing session on the issue rather than open one): the session as a delegation's
- * `created` event, when the session has no run yet and the issue is delegated to Om now;
- * otherwise null (a reply, for triage or ralph).
+ * An issue's new delegate. A delegation to Om normally opens a new agent session, whose
+ * `issue_delegated` event starts the work. But when Om's finished triage session on the issue
+ * is still open (nobody archived it), the tracker reuses it and sends no session event, so
+ * nothing else would start the work: the delegation starts in that session, as `startSession`
+ * starts a new one. A session that already has a run is left alone.
  */
-async function delegationIntoTriageSession(
-  event: SessionPromptedEvent,
+async function delegationIntoOpenTriageSession(
+  event: { issueId: string; identifier?: string; delegateId: string },
   ralph: RalphDeps,
-): Promise<SessionCreatedEvent | null> {
-  if (event.signal || event.body.trim()) return null;
-  const triage = await getTriageRunBySession(ralph.db, event.sessionId);
-  if (!triage || isActiveTriage(triage)) return null;
-  if (await getRunBySession(ralph.db, event.sessionId)) return null;
-  let issue: IssueSummary;
-  let viewer: Viewer;
-  try {
-    [issue, viewer] = await Promise.all([
-      ralph.tracker.getIssue(triage.trackerIssueId),
-      ralph.tracker.getViewer(),
-    ]);
-  } catch (error) {
-    console.error(`Checking whether ${triage.trackerIssueId} was delegated to Om failed`, error);
-    return null;
+): Promise<void> {
+  const { db, organizationId, tracker } = ralph;
+  if (!hasCapability(tracker, "sessions")) return;
+  if (event.delegateId !== (await tracker.getViewer()).id) return;
+  for (const sessionId of await tracker.sessions.listOpenSessions(event.issueId)) {
+    const triage = await getTriageRunBySession(db, sessionId);
+    if (!triage || triage.organizationId !== organizationId || isActiveTriage(triage)) continue;
+    if (await getRunBySession(db, sessionId)) continue;
+    await startSession(
+      {
+        kind: "issue_delegated",
+        sessionId,
+        issueId: event.issueId,
+        ...(event.identifier && { issueIdentifier: event.identifier }),
+      },
+      ralph,
+    );
+    return;
   }
-  if (!issue.delegateId || issue.delegateId !== viewer.id) return null;
-  return {
-    kind: "issue_delegated",
-    sessionId: event.sessionId,
-    issueId: issue.id,
-    issueIdentifier: issue.identifier,
-  };
 }
 
 /**
@@ -187,7 +178,8 @@ async function delegationIntoTriageSession(
  * triage; an issue's state change (or
  * removal) advances the runs waiting on it or building it (and, when it is
  * completed, cleans up its runs' merged PRs/MRs), then starts triage when the
- * same update added the label; a reply in an agent
+ * same update added the label; a new delegate may start the work in Om's open triage
+ * session (`delegationIntoOpenTriageSession`); a reply in an agent
  * session is the run's guidance (or, in a triage session, an answer to triage's
  * open questions).
  */
@@ -211,17 +203,19 @@ export async function handleTrackerEvent(
   if (event.kind === "issue_delegated" || event.kind === "issue_mentioned") {
     await startSession(event, ralph);
   } else if (event.kind === "session_prompted") {
-    const delegation = await delegationIntoTriageSession(event, ralph);
-    if (delegation) await startSession(delegation, ralph);
     // Triage sessions' replies go to triage; every other session is ralph's.
-    else if (!(await handleTriageReply(event, ralph))) await handleReply(event, ralph);
+    if (!(await handleTriageReply(event, ralph))) await handleReply(event, ralph);
   } else if (event.kind === "triage_requested") await startLabelTriage(event, ralph);
+  else if (event.kind === "issue_delegate_set") await delegationIntoOpenTriageSession(event, ralph);
   else {
     // Done: the issue's merged PRs/MRs are cleaned up (logged, never failing the delivery).
     if (event.stateType === "completed" && !event.removed) {
       await cleanupAfterIssueCompleted(ralph, event.issueId);
     }
     await wakeRunsForIssue(event.issueId, ralph);
+    if (event.delegateId) {
+      await delegationIntoOpenTriageSession({ ...event, delegateId: event.delegateId }, ralph);
+    }
     if (event.triageLabelId) {
       await startLabelTriage(
         {
