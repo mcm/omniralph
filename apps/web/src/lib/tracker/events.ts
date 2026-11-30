@@ -1,6 +1,8 @@
 import "server-only";
 import {
   ACTIVE_TRIAGE_RUN_STATUSES,
+  getActiveTriageRun,
+  getRunByIssue,
   getRunBySession,
   getTriageRunBySession,
   type Database,
@@ -16,7 +18,7 @@ import { ACKNOWLEDGEMENT, isMention, startRun, type SessionCreatedEvent } from "
 import { scmAdapterFor } from "@/lib/scm/adapters";
 import { NEEDS_REFINING_WHY, sprintEpicStartRefused, startRefusal } from "@/lib/sprints/run";
 import { isOwnTriageSession, startLabelTriage } from "@/lib/triage/label";
-import { handleTriageReply, type SessionPromptedEvent } from "@/lib/triage/reply";
+import { handleTriageReply } from "@/lib/triage/reply";
 import { postActivity } from "@/lib/ralph/notify";
 import { trackerConversation } from "@/lib/ralph/conversation";
 import { startTriage } from "@/lib/triage/start";
@@ -26,6 +28,12 @@ import { getTrackerGateway } from "./client";
 import { hasCapability, type HandledTrackerEvent, type TrackerGateway } from "@omniralph/tracker";
 
 export type { HandledTrackerEvent } from "@omniralph/tracker";
+
+/** What handling an event did that the event itself doesn't say. */
+export interface TrackerEventOutcome {
+  /** The agent session a delegate change started the work in (Om's open triage session). */
+  sessionId?: string;
+}
 
 export interface TrackerEventContext {
   db: Database;
@@ -145,16 +153,24 @@ async function startSession(event: SessionCreatedEvent, ralph: RalphDeps): Promi
  * `issue_delegated` event starts the work. But when Om's finished triage session on the issue
  * is still open (nobody archived it), the tracker reuses it and sends no session event, so
  * nothing else would start the work: the delegation starts in that session, as `startSession`
- * starts a new one. A session that already has a run is left alone.
+ * starts a new one. Nothing starts unless Om is the issue's delegate now (a late or replayed
+ * delivery may be out of date), or while triage is working on the issue or a run is building
+ * it (in any session), or in a session that already has a run. Returns the session the work
+ * started in, if any.
  */
 async function delegationIntoOpenTriageSession(
   event: { issueId: string; identifier?: string; delegateId: string },
   ralph: RalphDeps,
-): Promise<void> {
+): Promise<string | null> {
   const { db, organizationId, tracker } = ralph;
-  if (!hasCapability(tracker, "sessions")) return;
-  if (event.delegateId !== (await tracker.getViewer()).id) return;
-  for (const sessionId of await tracker.sessions.listOpenSessions(event.issueId)) {
+  if (!hasCapability(tracker, "sessions")) return null;
+  const [issue, viewer] = await Promise.all([tracker.getIssue(event.issueId), tracker.getViewer()]);
+  if (event.delegateId !== viewer.id || issue.delegateId !== viewer.id) return null;
+  if (await getActiveTriageRun(db, organizationId, issue.id)) return null;
+  // Runs are keyed by the epic: a story's parent, as `startRun` does.
+  const root = issue.parentId ?? issue.id;
+  if (await getRunByIssue(db, organizationId, root, { activeOnly: true })) return null;
+  for (const sessionId of await tracker.sessions.listOpenSessions(issue.id)) {
     const triage = await getTriageRunBySession(db, sessionId);
     if (!triage || triage.organizationId !== organizationId || isActiveTriage(triage)) continue;
     if (await getRunBySession(db, sessionId)) continue;
@@ -162,13 +178,14 @@ async function delegationIntoOpenTriageSession(
       {
         kind: "issue_delegated",
         sessionId,
-        issueId: event.issueId,
-        ...(event.identifier && { issueIdentifier: event.identifier }),
+        issueId: issue.id,
+        issueIdentifier: event.identifier ?? issue.identifier,
       },
       ralph,
     );
-    return;
+    return sessionId;
   }
+  return null;
 }
 
 /**
@@ -181,7 +198,7 @@ async function delegationIntoOpenTriageSession(
  * same update added the label; a new delegate may start the work in Om's open triage
  * session (`delegationIntoOpenTriageSession`); a reply in an agent
  * session is the run's guidance (or, in a triage session, an answer to triage's
- * open questions).
+ * open questions). Returns the session a delegate change started the work in.
  */
 export async function handleTrackerEvent(
   event: HandledTrackerEvent,
@@ -189,7 +206,7 @@ export async function handleTrackerEvent(
   deps: Partial<Omit<RalphDeps, "db" | "organizationId" | "tracker">> & {
     tracker?: TrackerGateway;
   } = {},
-): Promise<void> {
+): Promise<TrackerEventOutcome> {
   const { db, organizationId } = context;
   const tracker = deps.tracker ?? (await getTrackerGateway({ db, organizationId }));
   const ralph: RalphDeps = {
@@ -206,15 +223,29 @@ export async function handleTrackerEvent(
     // Triage sessions' replies go to triage; every other session is ralph's.
     if (!(await handleTriageReply(event, ralph))) await handleReply(event, ralph);
   } else if (event.kind === "triage_requested") await startLabelTriage(event, ralph);
-  else if (event.kind === "issue_delegate_set") await delegationIntoOpenTriageSession(event, ralph);
-  else {
+  else if (event.kind === "issue_delegate_set") {
+    const sessionId = await delegationIntoOpenTriageSession(event, ralph);
+    return sessionId ? { sessionId } : {};
+  } else {
     // Done: the issue's merged PRs/MRs are cleaned up (logged, never failing the delivery).
     if (event.stateType === "completed" && !event.removed) {
       await cleanupAfterIssueCompleted(ralph, event.issueId);
     }
     await wakeRunsForIssue(event.issueId, ralph);
+    let sessionId: string | null = null;
     if (event.delegateId) {
-      await delegationIntoOpenTriageSession({ ...event, delegateId: event.delegateId }, ralph);
+      // Logged, not thrown: the same update's triage label still starts triage.
+      try {
+        sessionId = await delegationIntoOpenTriageSession(
+          { ...event, delegateId: event.delegateId },
+          ralph,
+        );
+      } catch (error) {
+        console.error(
+          `Starting the delegation of ${event.identifier ?? event.issueId} failed`,
+          error,
+        );
+      }
     }
     if (event.triageLabelId) {
       await startLabelTriage(
@@ -227,5 +258,7 @@ export async function handleTrackerEvent(
         ralph,
       );
     }
+    return sessionId ? { sessionId } : {};
   }
+  return {};
 }

@@ -4,7 +4,6 @@ import {
   claimWebhookDelivery,
   getActiveTriageRun,
   getIntegrationByExternalId,
-  getRunByIssue,
   getRunBySession,
   getTriageRunBySession,
   recordWorkItemChange,
@@ -19,13 +18,16 @@ import {
   SIGNATURE_HEADER,
   verifyWebhook,
 } from "@omniralph/tracker/linear";
-import type { HandledTrackerEvent, TrackerEventContext } from "../events";
+import type { HandledTrackerEvent, TrackerEventContext, TrackerEventOutcome } from "../events";
 
 export interface LinearWebhookDeps {
   db: Database;
   /** `LINEAR_WEBHOOK_SECRET`; deliveries are rejected when it's unset. */
   secret: string | undefined;
-  handle: (event: HandledTrackerEvent, context: TrackerEventContext) => Promise<void>;
+  handle: (
+    event: HandledTrackerEvent,
+    context: TrackerEventContext,
+  ) => Promise<TrackerEventOutcome | void>;
   /**
    * Runs before the response (after the delivery is claimed), e.g. the
    * acknowledgement Linear needs within 10 seconds of a new agent session.
@@ -241,10 +243,11 @@ export async function processVerifiedLinearDelivery(
     }
   }
   const task = async () => {
+    let handled: TrackerEventOutcome = {};
     try {
       // A slow acknowledgement still lands before the handler's own activities.
       await acknowledging;
-      await deps.handle(event, context);
+      handled = (await deps.handle(event, context)) ?? {};
     } catch (error) {
       console.error(`Linear ${event.kind} webhook ${deliveryId} failed`, error);
       // Let a redelivery of the same event try again.
@@ -253,10 +256,12 @@ export async function processVerifiedLinearDelivery(
       return;
     }
     await log.settle(
-      await linearEventResult(db, integration.organizationId, event).catch((error: unknown) => {
-        console.error(`Finding the run of Linear webhook ${deliveryId} failed`, error);
-        return initialResult(event);
-      }),
+      await linearEventResult(db, integration.organizationId, event, handled).catch(
+        (error: unknown) => {
+          console.error(`Finding the run of Linear webhook ${deliveryId} failed`, error);
+          return initialResult(event);
+        },
+      ),
     );
   };
   // Until the handler is done: what the event is meant to do.
@@ -280,14 +285,15 @@ function initialResult(event: HandledTrackerEvent): DeliveryResult {
 
 /**
  * What a handled event did: the run of its agent session (a ralph or triage run), or the
- * triage run a triage label started, or the run a new delegate started in Om's open triage
- * session. An agent session event that reached no run did nothing; an issue's state change
+ * triage run a triage label started, or the run the handler reports a new delegate started in
+ * Om's open triage session. An agent session event that reached no run did nothing; an issue's state change
  * (which may wake several runs) links none.
  */
 async function linearEventResult(
   db: Database,
   organizationId: string,
   event: HandledTrackerEvent,
+  handled: TrackerEventOutcome,
 ): Promise<DeliveryResult> {
   const outcome = initialResult(event).outcome as "started_run" | "updated_run";
   if (
@@ -310,11 +316,9 @@ async function linearEventResult(
     return triage ? { outcome, run: { id: triage.id, kind: "triage" } } : { outcome };
   }
   if (event.kind === "issue_delegate_set") {
-    // Only a run in a triage session is this event's: a new session's run is its `created` event's.
-    const ralph = await getRunByIssue(db, organizationId, event.issueId, { activeOnly: true });
-    const inTriageSession =
-      ralph?.trackerSessionId && (await getTriageRunBySession(db, ralph.trackerSessionId));
-    return ralph && inTriageSession
+    // Only the run the handler started is this event's: a new session's run is its `created` event's.
+    const ralph = handled.sessionId ? await getRunBySession(db, handled.sessionId) : null;
+    return ralph?.organizationId === organizationId
       ? { outcome, run: { id: ralph.id, kind: ralph.mode } }
       : { outcome: "ignored", reasonCode: "no_run" };
   }

@@ -16,7 +16,7 @@ import type {
   TrackerGateway,
   TrackerProvider,
 } from "@omniralph/tracker";
-import type { HandledTrackerEvent, TrackerEventContext } from "./events";
+import type { HandledTrackerEvent, TrackerEventContext, TrackerEventOutcome } from "./events";
 import type { IssuePlacement } from "./placement";
 import type { TrackerSettingsOptions } from "./settings-values";
 
@@ -65,7 +65,10 @@ export interface TrackerExtras {
 export interface TrackerReplayHandlers {
   db: Database;
   acknowledge: (event: HandledTrackerEvent, context: TrackerEventContext) => Promise<void>;
-  handle: (event: HandledTrackerEvent, context: TrackerEventContext) => Promise<void>;
+  handle: (
+    event: HandledTrackerEvent,
+    context: TrackerEventContext,
+  ) => Promise<TrackerEventOutcome | void>;
 }
 
 export interface TrackerReplayInput {
