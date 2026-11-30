@@ -2,13 +2,14 @@ import { randomUUID } from "node:crypto";
 import {
   query as sdkQuery,
   type CanUseTool,
+  type HookCallback,
   type McpServerConfig,
   type Options,
   type SDKMessage,
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { SessionPermissions, TokenUsage } from "@omniralph/engine";
-import { UsageByModelTracker } from "@omniralph/shared";
+import { budgetTokens, UsageByModelTracker } from "@omniralph/shared";
 import type { ToolPolicy } from "../capabilities/index.js";
 import { withInstallableSkills, type InstallableSkills } from "../installable-skills.js";
 import {
@@ -34,6 +35,26 @@ export const WAIT_NUDGE_TEXT =
   "Nothing is running in the background any more, so there is nothing left to wait for. Check the results of the background work you started, finish the task, and report your structured result.";
 
 const RATE_LIMIT_TEXT = /rate[_ ]limit|usage limit|\b429\b|too many requests/i;
+
+/** Claude Code's tool for a session's structured result: calling it is the answer, not more work. */
+export const STRUCTURED_OUTPUT_TOOL = "StructuredOutput";
+
+/**
+ * How far past its token budget a session may go to report its result once the budget is
+ * spent, as a share of the budget; beyond it the session stops with `budget_exhausted`.
+ */
+export const BUDGET_WRAP_UP_SHARE = 0.25;
+
+/** Most turns a session may take to report its result once its token budget is spent. */
+export const BUDGET_WRAP_UP_TURNS = 2;
+
+/** Sent to a session whose token budget is spent: it reports what it has instead of stopping empty-handed. */
+export const BUDGET_WRAP_UP_TEXT =
+  "Your token budget for this task is spent, so no more tools will run. Stop exploring and report your structured result now from what you have already read; where you couldn't check something, say so in your result instead of guessing.";
+
+/** The reason a tool call is denied once a session's token budget is spent. */
+export const BUDGET_SPENT_TOOL_TEXT =
+  "The token budget for this task is spent, so no more tools run. Report your result now from what you have.";
 
 /** Tells a session denied a tool call that a person had to approve. */
 export const PERMISSION_DENIED_TEXT =
@@ -77,9 +98,11 @@ export interface SessionRequest {
   /** Most turns the session may take; unset for Claude Code's default. */
   maxTurns?: number;
   /**
-   * Token cap (input + output, across the session): the session stops with
-   * `budget_exhausted` once its usage reaches it, or before a turn that
-   * would cross it. Unset for none.
+   * Token cap across the session (`budgetTokens`: input and output, cache
+   * reads counted at a tenth). Once a tool call's turn would cross it, the
+   * session's tools are denied and it is asked to report what it has; it
+   * stops with `budget_exhausted` when it doesn't within `BUDGET_WRAP_UP_TURNS`
+   * turns and `BUDGET_WRAP_UP_SHARE` of the budget more. Unset for none.
    */
   tokenBudget?: number;
   model?: string;
@@ -407,18 +430,41 @@ function startsTurn(message: SDKMessage): boolean {
   }
 }
 
+/** One assistant message's usage, and what it spends of a token budget. */
+interface MessageUsage extends TokenUsage {
+  budget: number;
+}
+
 /** Input (incl. cache reads/writes) and output tokens of one assistant message. */
-function messageUsage(message: Extract<SDKMessage, { type: "assistant" }>): TokenUsage {
+function messageUsage(message: Extract<SDKMessage, { type: "assistant" }>): MessageUsage {
   const raw = (message.message.usage ?? {}) as unknown as Record<string, unknown>;
   const num = (key: string) => (typeof raw[key] === "number" ? raw[key] : 0);
-  return {
-    inputTokens:
-      num("input_tokens") + num("cache_creation_input_tokens") + num("cache_read_input_tokens"),
+  const counts = {
+    inputTokens: num("input_tokens"),
+    cacheCreationInputTokens: num("cache_creation_input_tokens"),
+    cacheReadInputTokens: num("cache_read_input_tokens"),
     outputTokens: num("output_tokens"),
+  };
+  return {
+    inputTokens: counts.inputTokens + counts.cacheCreationInputTokens + counts.cacheReadInputTokens,
+    outputTokens: counts.outputTokens,
+    budget: budgetTokens(counts),
   };
 }
 
-const total = (usage: TokenUsage) => usage.inputTokens + usage.outputTokens;
+/** The tools a message calls, but for its structured result (`STRUCTURED_OUTPUT_TOOL`). */
+function workToolCalls(message: Extract<SDKMessage, { type: "assistant" }>): number {
+  return (message.message.content ?? []).filter(
+    (block) => block.type === "tool_use" && block.name !== STRUCTURED_OUTPUT_TOOL,
+  ).length;
+}
+
+/** Whether a message reports the session's structured result. */
+function reportsResult(message: Extract<SDKMessage, { type: "assistant" }>): boolean {
+  return (message.message.content ?? []).some(
+    (block) => block.type === "tool_use" && block.name === STRUCTURED_OUTPUT_TOOL,
+  );
+}
 
 /** One session of `createSessionRunner`; the session ID it reports goes into `seen`. */
 async function runQuery(
@@ -463,6 +509,7 @@ async function runQuery(
     const id = randomUUID();
     outstanding.add(id);
     input.push(userMessage(text, id, priority));
+    return id;
   };
   let injectionTimer: NodeJS.Timeout | undefined;
   const finishInput = () => {
@@ -528,25 +575,54 @@ async function runQuery(
   };
 
   // Usage so far, per assistant message (streamed messages repeat their ID), for the token budget.
-  const perMessage = new Map<string, TokenUsage>();
-  const recordUsage = (message: Extract<SDKMessage, { type: "assistant" }>): TokenUsage => {
+  const perMessage = new Map<string, MessageUsage>();
+  /** What the session spent of its token budget (`budgetTokens`). */
+  let spent = 0;
+  const messageKey = (message: Extract<SDKMessage, { type: "assistant" }>) =>
+    (message.message as { id?: string }).id ?? message.uuid;
+  const recordUsage = (message: Extract<SDKMessage, { type: "assistant" }>): MessageUsage => {
     const next = messageUsage(message);
-    const key = (message.message as { id?: string }).id ?? message.uuid;
+    const key = messageKey(message);
     const prev = perMessage.get(key);
     const merged = {
       inputTokens: Math.max(prev?.inputTokens ?? 0, next.inputTokens),
       outputTokens: Math.max(prev?.outputTokens ?? 0, next.outputTokens),
+      budget: Math.max(prev?.budget ?? 0, next.budget),
     };
     perMessage.set(key, merged);
     let inputTokens = 0;
     let outputTokens = 0;
+    let budget = 0;
     for (const u of perMessage.values()) {
       inputTokens += u.inputTokens;
       outputTokens += u.outputTokens;
+      budget += u.budget;
     }
     usage.inputTokens = Math.max(usage.inputTokens, inputTokens);
     usage.outputTokens = Math.max(usage.outputTokens, outputTokens);
+    spent = Math.max(spent, budget);
     return merged;
+  };
+
+  // Once the token budget is spent, the session's tools are denied and it is asked to report
+  // what it has, within `BUDGET_WRAP_UP_TURNS` turns and `BUDGET_WRAP_UP_SHARE` more of it.
+  const budget = request.tokenBudget;
+  let wrapUp: { ceiling: number; turns: Set<string>; messageId?: string } | undefined;
+  const startWrapUp = (askForResult: boolean) => {
+    if (wrapUp || budget === undefined) return;
+    wrapUp = { ceiling: Math.max(spent, budget) + budget * BUDGET_WRAP_UP_SHARE, turns: new Set() };
+    if (askForResult) wrapUp.messageId = send(BUDGET_WRAP_UP_TEXT, "next");
+  };
+  const budgetGuard: HookCallback = async (input) => {
+    const tool = (input as { tool_name?: string }).tool_name;
+    if (!wrapUp || tool === STRUCTURED_OUTPUT_TOOL) return {};
+    return {
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: BUDGET_SPENT_TOOL_TEXT,
+      },
+    };
   };
 
   const texts: string[] = [];
@@ -602,10 +678,14 @@ async function runQuery(
 
   resetIdle();
   try {
-    const messages = query({
-      prompt: input,
-      options: sessionOptions(request, controller, canUseTool),
-    });
+    const options = sessionOptions(request, controller, canUseTool);
+    if (budget !== undefined) {
+      options.hooks = {
+        ...options.hooks,
+        PreToolUse: [...(options.hooks?.PreToolUse ?? []), { hooks: [budgetGuard] }],
+      };
+    }
+    const messages = query({ prompt: input, options });
     for await (const message of messages) {
       if (message.type === "system" && message.subtype === "background_tasks_changed") {
         live.clear();
@@ -652,6 +732,10 @@ async function runQuery(
           models.recordResult(message);
           usage.inputTokens = Math.max(usage.inputTokens, final.inputTokens);
           usage.outputTokens = Math.max(usage.outputTokens, final.outputTokens);
+          spent = Math.max(
+            spent,
+            Object.values(message.modelUsage ?? {}).reduce((acc, m) => acc + budgetTokens(m), 0),
+          );
           if (message.subtype === "success" && !message.is_error) {
             const result: SessionResult = {
               stop: "completed",
@@ -664,6 +748,8 @@ async function runQuery(
               message.user_message_uuids ??
               (message.user_message_uuid ? [message.user_message_uuid] : [...outstanding]);
             for (const id of ids) outstanding.delete(id);
+            // The budget's request to report is answered by any result.
+            if (wrapUp?.messageId) outstanding.delete(wrapUp.messageId);
             const waits = request.isWaiting?.(message.structured_output) === true;
             if (!waits && outstanding.size === 0) return result;
             answered = result;
@@ -691,14 +777,23 @@ async function runQuery(
         default:
           break;
       }
-      const budget = request.tokenBudget;
       if (budget !== undefined && turn && message.type === "assistant") {
         // A tool call means another turn, which re-sends at least this turn's context and
-        // output: stop before that turn would cross the cap (as `ClaudeAgentProvider` does).
-        const callsTool =
-          message.parent_tool_use_id === null &&
-          (message.message.content ?? []).some((block) => block.type === "tool_use");
-        if (total(usage) >= budget || (callsTool && total(usage) + total(turn) > budget)) {
+        // output: once that turn would cross the cap (as `ClaudeAgentProvider` judges it), the
+        // session gets to report what it has instead. Reporting its result isn't another turn.
+        const calls = workToolCalls(message);
+        if (!wrapUp && (spent >= budget || (calls > 0 && spent + turn.budget > budget))) {
+          startWrapUp(calls > 0);
+        } else if (wrapUp && message.parent_tool_use_id === null && !reportsResult(message)) {
+          wrapUp.turns.add(messageKey(message));
+        }
+        // Only a message that would go on working stops the session: one that answers, or
+        // ends its turn without a tool call, is let through to its result.
+        if (
+          wrapUp &&
+          calls > 0 &&
+          (spent > wrapUp.ceiling || wrapUp.turns.size > BUDGET_WRAP_UP_TURNS)
+        ) {
           controller.abort(new Error("the token budget is exhausted"));
           return { stop: "budget_exhausted", output: last(), usage };
         }

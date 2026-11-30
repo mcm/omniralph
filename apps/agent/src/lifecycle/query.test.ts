@@ -893,12 +893,18 @@ describe("runQueryTask", () => {
     });
   });
 
-  it("stops with budget_exhausted once usage reaches the token budget", async () => {
+  it("stops with budget_exhausted when the session works on past its token budget", async () => {
     const { result } = await run(
       spec({ tokenBudget: 1000 }),
       answering([
-        assistantMessage("Looking", { id: "m1", inputTokens: 600, outputTokens: 100 }),
-        assistantMessage("Still looking", { id: "m2", inputTokens: 300, outputTokens: 50 }),
+        assistantMessage("Looking", {
+          id: "m1",
+          toolUse: true,
+          inputTokens: 600,
+          outputTokens: 100,
+        }),
+        // Asked to report, it reads on instead: past the budget and its share to report in.
+        assistantMessage("Still looking", { id: "m2", toolUse: true, inputTokens: 600 }),
         resultMessage(ANSWER),
       ]),
     );
@@ -906,7 +912,7 @@ describe("runQueryTask", () => {
       outcome: "budget_exhausted",
       answer: null,
       structured: null,
-      usage: { inputTokens: 900, outputTokens: 150 },
+      usage: { inputTokens: 1200, outputTokens: 100 },
     });
     await expectTornDown();
   });
@@ -974,15 +980,17 @@ describe("runQueryTask", () => {
     });
   });
 
-  it("stops before a tool call's next turn would cross the budget", async () => {
+  it("answers with what a session reports once its token budget is spent", async () => {
     const { result } = await run(
       spec({ tokenBudget: 1000 }),
       answering([
+        // The tool call's turn would cross the budget: the session is asked to report.
         assistantMessage("Reading", { toolUse: true, inputTokens: 500, outputTokens: 100 }),
+        assistantMessage("Reporting", { id: "m2", inputTokens: 100, outputTokens: 50 }),
         resultMessage(ANSWER),
       ]),
     );
-    expect(result.outcome).toBe("budget_exhausted");
+    expect(result.outcome).toBe("answered");
   });
 
   it("throws a RetryableJobError with the reset delay on a rate limit", async () => {

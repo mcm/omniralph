@@ -64,7 +64,15 @@ export function resultMessage(
 /** A top-level assistant message with `text`, optional tool calls and usage. */
 export function assistantMessage(
   text: string,
-  options: { id?: string; toolUse?: boolean; inputTokens?: number; outputTokens?: number } = {},
+  options: {
+    id?: string;
+    toolUse?: boolean;
+    /** The tool it calls (with `toolUse`; default `Read`). */
+    tool?: string;
+    inputTokens?: number;
+    cacheReadTokens?: number;
+    outputTokens?: number;
+  } = {},
 ): SDKMessage {
   return {
     type: "assistant",
@@ -73,10 +81,13 @@ export function assistantMessage(
       id: options.id ?? "msg",
       content: [
         { type: "text", text },
-        ...(options.toolUse ? [{ type: "tool_use", id: "t1", name: "Read", input: {} }] : []),
+        ...(options.toolUse
+          ? [{ type: "tool_use", id: "t1", name: options.tool ?? "Read", input: {} }]
+          : []),
       ],
       usage: {
         input_tokens: options.inputTokens ?? 0,
+        cache_read_input_tokens: options.cacheReadTokens ?? 0,
         output_tokens: options.outputTokens ?? 0,
       },
     },
