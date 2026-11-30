@@ -6,7 +6,12 @@ import {
   type Options,
   type SDKMessage,
 } from "@anthropic-ai/claude-agent-sdk";
-import { FINDING_CATEGORIES, UsageByModelTracker, type Finding } from "@omniralph/shared";
+import {
+  budgetTokens,
+  FINDING_CATEGORIES,
+  UsageByModelTracker,
+  type Finding,
+} from "@omniralph/shared";
 import { LEARN_RULE_SYSTEM_PROMPT, parseLearnedRuleOutput } from "../learnRule.js";
 import { ONE_FINDING_RULE, SUGGESTION_RULE } from "../prompt.js";
 import { normalizeReplyAnswer, REPLY_SYSTEM_PROMPT } from "../reply.js";
@@ -197,6 +202,8 @@ interface RunOutcome {
 interface MessageUsage {
   input: number;
   output: number;
+  /** What it spends of the token budget (`budgetTokens`: cache reads count for less). */
+  budget: number;
 }
 
 /**
@@ -206,34 +213,53 @@ interface MessageUsage {
 class UsageTracker {
   private readonly perMessage = new Map<string, MessageUsage>();
   private floor: TokenUsage = { inputTokens: 0, outputTokens: 0 };
+  private spentFloor = 0;
   private anonymous = 0;
   readonly models = new UsageByModelTracker();
 
   /** Records a message's usage and returns it (input incl. cache reads/writes). */
   record(id: string | undefined, usage: Record<string, unknown> | undefined): MessageUsage {
-    if (!usage) return { input: 0, output: 0 };
+    if (!usage) return { input: 0, output: 0, budget: 0 };
     const num = (key: string) => (typeof usage[key] === "number" ? (usage[key] as number) : 0);
+    const counts = {
+      inputTokens: num("input_tokens"),
+      cacheCreationInputTokens: num("cache_creation_input_tokens"),
+      cacheReadInputTokens: num("cache_read_input_tokens"),
+      outputTokens: num("output_tokens"),
+    };
     const next: MessageUsage = {
-      input:
-        num("input_tokens") + num("cache_creation_input_tokens") + num("cache_read_input_tokens"),
-      output: num("output_tokens"),
+      input: counts.inputTokens + counts.cacheCreationInputTokens + counts.cacheReadInputTokens,
+      output: counts.outputTokens,
+      budget: budgetTokens(counts),
     };
     const key = id ?? `anonymous-${this.anonymous++}`;
     const prev = this.perMessage.get(key);
     const merged = {
       input: Math.max(prev?.input ?? 0, next.input),
       output: Math.max(prev?.output ?? 0, next.output),
+      budget: Math.max(prev?.budget ?? 0, next.budget),
     };
     this.perMessage.set(key, merged);
     return merged;
   }
 
-  /** Result messages carry run totals (`modelUsage`); never report less than those. */
-  recordRunTotal(base: TokenUsage, total: TokenUsage): void {
+  /**
+   * Result messages carry run totals (`modelUsage`, and `spent` of them against the budget,
+   * after `baseSpent` of the earlier runs); never report less than those.
+   */
+  recordRunTotal(base: TokenUsage, total: TokenUsage, baseSpent: number, spent: number): void {
     this.floor = {
       inputTokens: Math.max(this.floor.inputTokens, base.inputTokens + total.inputTokens),
       outputTokens: Math.max(this.floor.outputTokens, base.outputTokens + total.outputTokens),
     };
+    this.spentFloor = Math.max(this.spentFloor, baseSpent + spent);
+  }
+
+  /** What the runs so far spent of the token budget (`budgetTokens`). */
+  get spent(): number {
+    let spent = 0;
+    for (const usage of this.perMessage.values()) spent += usage.budget;
+    return Math.max(spent, this.spentFloor);
   }
 
   get total(): TokenUsage {
@@ -250,10 +276,6 @@ class UsageTracker {
       ...(byModel.length > 0 && { byModel }),
     };
   }
-}
-
-function sum(usage: TokenUsage): number {
-  return usage.inputTokens + usage.outputTokens;
 }
 
 function realpathOrResolve(path: string): string {
@@ -424,7 +446,7 @@ export class ClaudeAgentProvider
       { taskId: request.task.id, error: parsed.error },
       "Invalid review output; asking for a repair",
     );
-    if (sum(usage.total) >= budget) {
+    if (usage.spent >= budget) {
       return finish(
         "budget_exhausted",
         this.dropInvalid(request, first.text, parsed.items, discarded),
@@ -646,6 +668,7 @@ export class ClaudeAgentProvider
       request.systemPrompt,
     );
     const base = usage.total;
+    const baseSpent = usage.spent;
     usage.models.startQuery();
     let streamed = "";
     let rateLimitRejected = false;
@@ -684,15 +707,21 @@ export class ClaudeAgentProvider
             // A tool call means another turn, which re-sends at least this
             // turn's context plus its output. Stop before that turn would
             // cross the cap instead of finding out afterwards.
-            const nextTurn = turn.input + turn.output;
+            const nextTurn = turn.budget;
             if (
               message.parent_tool_use_id === null &&
               msg.content?.some((block) => block.type === "tool_use") &&
-              sum(usage.total) + nextTurn > budget
+              usage.spent + nextTurn > budget
             ) {
               controller.abort();
               this.logger.warn(
-                { taskId: request.taskId, budget, usage: usage.total, nextTurn },
+                {
+                  taskId: request.taskId,
+                  budget,
+                  spent: usage.spent,
+                  usage: usage.total,
+                  nextTurn,
+                },
                 "Review token budget exhausted: the next turn would exceed it; aborting",
               );
               return { stop: "budget_exhausted", text: streamed };
@@ -723,7 +752,11 @@ export class ClaudeAgentProvider
               }),
               { inputTokens: 0, outputTokens: 0 },
             );
-            usage.recordRunTotal(base, totals);
+            const spent = Object.values(message.modelUsage ?? {}).reduce(
+              (acc, m) => acc + budgetTokens(m),
+              0,
+            );
+            usage.recordRunTotal(base, totals, baseSpent, spent);
             usage.models.recordResult(message);
             if (message.subtype === "success" && !message.is_error) {
               return { stop: "completed", text: message.result };
@@ -742,10 +775,10 @@ export class ClaudeAgentProvider
           default:
             break;
         }
-        if (sum(usage.total) >= budget) {
+        if (usage.spent >= budget) {
           controller.abort();
           this.logger.warn(
-            { taskId: request.taskId, budget, usage: usage.total },
+            { taskId: request.taskId, budget, spent: usage.spent, usage: usage.total },
             "Review token budget exhausted; aborting",
           );
           return { stop: "budget_exhausted", text: streamed };

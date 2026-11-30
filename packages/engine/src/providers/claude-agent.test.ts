@@ -312,6 +312,21 @@ describe("ClaudeAgentProvider", () => {
     );
   });
 
+  it("counts cache reads at a tenth against the budget", async () => {
+    const fake = fakeQuery([
+      // 12,000 tokens in all, but the 11,000 cache reads count as 1,100: 2,100 of 10,000.
+      assistant("", { input_tokens: 900, cache_read_input_tokens: 11_000, output_tokens: 100 }),
+      result(answer([finding()])),
+    ]);
+
+    const res = await new ClaudeAgentProvider({ query: fake.query, logger: silentLogger() }).review(
+      request(),
+    );
+
+    expect(res.stopReason).toBe("completed");
+    expect(res.findings).toEqual([finding()]);
+  });
+
   it("stops before a tool turn whose follow-up would cross the budget", async () => {
     const toolTurn = (input: number, output: number) =>
       ({

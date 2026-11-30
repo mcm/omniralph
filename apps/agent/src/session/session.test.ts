@@ -12,6 +12,7 @@ import {
   type SessionQueryFn,
   PERMISSION_DENIED_TEXT,
   type SessionRequest,
+  BUDGET_WRAP_UP_TEXT,
   sessionOptions,
   WAIT_NUDGE_TEXT,
 } from "./session.js";
@@ -530,52 +531,150 @@ describe("session runner without an output schema", () => {
 });
 
 describe("session runner token budget", () => {
+  const base = {
+    prompt: "question",
+    cwd: process.cwd(),
+    policy: RALPH_TOOL_POLICY,
+    systemAppend: "",
+    env: {},
+  };
   const runWith = (messages: SDKMessage[], tokenBudget?: number) =>
     createSessionRunner(scriptedSession(() => messages).query)({
-      prompt: "question",
-      cwd: process.cwd(),
-      policy: RALPH_TOOL_POLICY,
-      systemAppend: "",
-      env: {},
+      ...base,
       signal: new AbortController().signal,
       ...(tokenBudget !== undefined && { tokenBudget }),
     });
 
-  it("stops once input + output tokens reach the budget", async () => {
+  /** A session yielding `script`'s messages, recording what it was sent and its options. */
+  const recordingSession = (
+    script: (options: Options) => AsyncIterable<SDKMessage>,
+  ): { query: SessionQueryFn; sent: string[] } => {
+    const sent: string[] = [];
+    const query: SessionQueryFn = ({ prompt, options = {} }) => {
+      void (async () => {
+        for await (const message of prompt) sent.push(text(message));
+      })();
+      return script(options);
+    };
+    return { query, sent };
+  };
+  const preToolUse = async (options: Options, tool: string) => {
+    for (const matcher of options.hooks?.PreToolUse ?? []) {
+      for (const hook of matcher.hooks) {
+        const output = await hook({ tool_name: tool } as never, undefined, {
+          signal: new AbortController().signal,
+        });
+        const decision = (output as { hookSpecificOutput?: { permissionDecision?: string } })
+          .hookSpecificOutput?.permissionDecision;
+        if (decision) return decision;
+      }
+    }
+    return "allow";
+  };
+
+  it("counts cache reads at a tenth of a token", async () => {
+    // 100 + 50 fresh, and 9000 cache reads counted as 900: under 1500.
     const result = await runWith(
       [
-        assistantMessage("a", { id: "m1", inputTokens: 400, outputTokens: 50 }),
-        // Streamed again with more output: counted once, at its largest.
-        assistantMessage("a", { id: "m1", inputTokens: 400, outputTokens: 100 }),
-        assistantMessage("b", { id: "m2", inputTokens: 450, outputTokens: 50 }),
+        assistantMessage("a", { toolUse: true, inputTokens: 100, cacheReadTokens: 9000 }),
+        assistantMessage("b", { id: "m2", outputTokens: 50 }),
         resultMessage("done"),
       ],
-      1000,
+      1500,
     );
-    expect(result).toMatchObject({
-      stop: "budget_exhausted",
-      usage: { inputTokens: 850, outputTokens: 150 },
-    });
+    expect(result.stop).toBe("completed");
   });
 
-  it("stops before a tool call's turn would cross it", async () => {
+  it("asks a session whose tool call would cross the budget to report, and denies its tools", async () => {
+    const decisions: string[] = [];
+    const fake = recordingSession(async function* (options) {
+      // 550 spent, and the tool call's turn would cost about as much again: over 1000.
+      yield assistantMessage("a", { toolUse: true, inputTokens: 450, outputTokens: 100 });
+      decisions.push(
+        await preToolUse(options, "Read"),
+        await preToolUse(options, "StructuredOutput"),
+      );
+      yield assistantMessage("b", {
+        id: "m2",
+        toolUse: true,
+        tool: "StructuredOutput",
+        inputTokens: 300,
+        outputTokens: 200,
+      });
+      yield resultMessage("done", { structured: { verdict: "pass" } });
+    });
+    const result = await createSessionRunner(fake.query)({
+      ...base,
+      signal: new AbortController().signal,
+      tokenBudget: 1000,
+    });
+    expect(result).toMatchObject({ stop: "completed", structured: { verdict: "pass" } });
+    expect(fake.sent).toEqual(["question", BUDGET_WRAP_UP_TEXT]);
+    expect(decisions).toEqual(["deny", "allow"]);
+  });
+
+  it("leaves the tools alone under the budget, and without one", async () => {
+    const decisions: string[] = [];
+    const fake = recordingSession(async function* (options) {
+      yield assistantMessage("a", { toolUse: true, inputTokens: 100, outputTokens: 10 });
+      decisions.push(await preToolUse(options, "Read"));
+      yield resultMessage("done");
+    });
+    for (const tokenBudget of [1000, undefined]) {
+      const result = await createSessionRunner(fake.query)({
+        ...base,
+        signal: new AbortController().signal,
+        ...(tokenBudget !== undefined && { tokenBudget }),
+      });
+      expect(result.stop).toBe("completed");
+    }
+    expect(decisions).toEqual(["allow", "allow"]);
+    expect(fake.sent).toEqual(["question", "question"]);
+  });
+
+  it("stops a session that keeps working after it was asked to report", async () => {
     const result = await runWith(
-      [assistantMessage("a", { toolUse: true, inputTokens: 450, outputTokens: 100 })],
+      [
+        assistantMessage("a", { toolUse: true, inputTokens: 450, outputTokens: 100 }),
+        assistantMessage("b", { id: "m2", toolUse: true, inputTokens: 10 }),
+        assistantMessage("c", { id: "m3", toolUse: true, inputTokens: 10 }),
+        assistantMessage("d", { id: "m4", toolUse: true, inputTokens: 10 }),
+        resultMessage("done"),
+      ],
       1000,
     );
     expect(result.stop).toBe("budget_exhausted");
   });
 
-  it("completes under the budget, and without one", async () => {
-    const messages = [
-      assistantMessage("a", { inputTokens: 400, outputTokens: 50 }),
-      resultMessage("done", { inputTokens: 500, outputTokens: 60 }),
-    ];
-    expect(await runWith(messages, 1000)).toMatchObject({
-      stop: "completed",
-      usage: { inputTokens: 500, outputTokens: 60 },
-    });
-    expect(await runWith(messages)).toMatchObject({ stop: "completed" });
+  it("stops a session that goes past the wrap-up share of the budget", async () => {
+    const result = await runWith(
+      [
+        assistantMessage("a", { toolUse: true, inputTokens: 450, outputTokens: 100 }),
+        // 550 + 800: past the 1000 budget and its 250 to report in.
+        assistantMessage("b", { id: "m2", toolUse: true, inputTokens: 800 }),
+        resultMessage("done"),
+      ],
+      1000,
+    );
+    expect(result.stop).toBe("budget_exhausted");
+  });
+
+  it("lets a session report its result at the budget", async () => {
+    const result = await runWith(
+      [
+        assistantMessage("a", { inputTokens: 900, outputTokens: 50 }),
+        assistantMessage("b", {
+          id: "m2",
+          toolUse: true,
+          tool: "StructuredOutput",
+          inputTokens: 900,
+          outputTokens: 300,
+        }),
+        resultMessage("done", { structured: { verdict: "pass" } }),
+      ],
+      1000,
+    );
+    expect(result).toMatchObject({ stop: "completed", structured: { verdict: "pass" } });
   });
 });
 
@@ -655,7 +754,21 @@ describe("session runner usage per model", () => {
   });
 
   it("reports the streamed models of a session stopped by its budget", async () => {
-    const result = await runWith(usageSequence().slice(0, 3), { tokenBudget: 6000 });
+    // Past the budget after the streamed messages, then working on instead of reporting.
+    const [first] = usageSequence() as Array<{ message: Record<string, unknown> }>;
+    const working = [1, 2, 3].map((n) => ({
+      ...first,
+      uuid: `00000000-0000-4000-8000-00000000010${n}`,
+      message: {
+        ...first!.message,
+        id: `msg_working_${n}`,
+        content: [{ type: "tool_use", id: `t${n}`, name: "Read", input: {} }],
+        usage: { input_tokens: 0, output_tokens: 0 },
+      },
+    }));
+    const result = await runWith([...usageSequence().slice(0, 3), ...working], {
+      tokenBudget: 6000,
+    });
     expect(result.stop).toBe("budget_exhausted");
     expect(result.usage.byModel?.map((m) => [m.model, m.inputTokens, m.canonicalModel])).toEqual([
       ["claude-opus-5-5", 10, null],

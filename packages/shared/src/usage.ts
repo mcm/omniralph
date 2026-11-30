@@ -84,6 +84,34 @@ export function mergeModelUsage(
   return [...merged.values()];
 }
 
+/**
+ * What a cache read counts for against a token budget, next to a fresh input or output token:
+ * about what it costs. Every turn of a session re-sends its whole context, mostly as cache
+ * reads, so counting them in full spends a budget on the same tokens again each turn.
+ */
+export const CACHE_READ_BUDGET_WEIGHT = 0.1;
+
+/** The token counts of an API usage record (one message's, or a model's session total). */
+export interface BudgetedUsage {
+  inputTokens: number;
+  cacheCreationInputTokens: number;
+  cacheReadInputTokens: number;
+  outputTokens: number;
+}
+
+/**
+ * The tokens `usage` spends of a token budget: fresh input, cache writes and output in full,
+ * cache reads at `CACHE_READ_BUDGET_WEIGHT`.
+ */
+export function budgetTokens(usage: BudgetedUsage): number {
+  return (
+    usage.inputTokens +
+    usage.cacheCreationInputTokens +
+    usage.outputTokens +
+    Math.ceil(usage.cacheReadInputTokens * CACHE_READ_BUDGET_WEIGHT)
+  );
+}
+
 /** Two usages as one: totals add up and `byModel` merges (absent when neither has one). */
 export function addTokenUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
   const byModel =
