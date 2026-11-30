@@ -67,7 +67,7 @@ function withCredentials<C>(
 
 /** The organization's integration of the provider (without credentials), or null. */
 export async function getIntegration(
-  db: Database,
+  db: Pick<Database, "select">,
   organizationId: string,
   provider: IntegrationProvider,
 ): Promise<Integration | null> {

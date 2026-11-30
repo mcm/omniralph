@@ -81,7 +81,7 @@ const repoName = (fullPath: string) => fullPath.split("/").pop() ?? fullPath;
 
 /** The repo whose work item match says where the epics are filed, checked as New work item checks it. */
 async function filingTarget(
-  db: Database,
+  db: Pick<Database, "select">,
   organizationId: string,
   repositoryId: string,
 ): Promise<WorkItemMatch> {
@@ -199,16 +199,23 @@ interface FilingTarget {
 
 /**
  * The repo each approved draft is filed in: its recorded one once filed, else the request's
- * (else the one a failed filing recorded). 400 for an approved draft left without one.
+ * (else the one a failed filing recorded). 400 for an approved draft not filed yet left without
+ * one. A filed draft may have none (filed before drafts recorded theirs, and the sharding's repo
+ * since deleted): nothing more is filed for it.
  */
-function draftRepos(shard: FeatureShard, body: FileShardBody): Map<string, string> {
+function draftRepos(shard: FeatureShard, body: FileShardBody): Map<string, string | null> {
   const chosen = new Map(body.drafts.map((draft) => [draft.key, draft.repositoryId]));
-  const repos = new Map<string, string>();
+  const repos = new Map<string, string | null>();
   for (const draft of shard.drafts) {
     if (draft.decision !== "approved") continue;
-    const repositoryId = draft.filed
-      ? (draft.repositoryId ?? shard.repositoryId ?? chosen.get(draft.key))
-      : (chosen.get(draft.key) ?? draft.repositoryId);
+    if (draft.filed) {
+      repos.set(
+        draft.key,
+        draft.repositoryId ?? shard.repositoryId ?? chosen.get(draft.key) ?? null,
+      );
+      continue;
+    }
+    const repositoryId = chosen.get(draft.key) ?? draft.repositoryId;
     if (!repositoryId) {
       throw new ApiRouteError(400, `${CHOOSE_REPO_MESSAGE} (${draft.key})`, "invalid_request", {
         drafts: `${CHOOSE_REPO_MESSAGE} (${draft.key})`,
@@ -249,14 +256,16 @@ export async function fileShard(
     if (locked.drafts.some((draft) => draft.decision === "pending")) {
       throw new ApiRouteError(409, UNDECIDED_MESSAGE, "undecided");
     }
-    const first = locked.drafts.find((draft) => draft.decision === "approved");
-    if (!first) {
+    if (!locked.drafts.some((draft) => draft.decision === "approved")) {
       throw new ApiRouteError(400, NOTHING_APPROVED_MESSAGE, "nothing_approved");
     }
     const repos = draftRepos(locked, body);
-    const firstRepo = repos.get(first.key)!;
+    // The first approved draft's repo, else the first that has one (a filed draft may not).
+    const firstRepo = [...repos.values()].find((repositoryId) => repositoryId !== null) ?? null;
     // The repos to file in: each unfiled draft's, and the first draft's for a parent issue
     // still to be made. A filed draft's repo isn't checked again: nothing more goes in it.
+    // Read through `tx`: a second pool connection, taken while this one holds the lock, can
+    // wait forever once concurrent filings hold the rest of the pool.
     const needed = new Set(
       locked.drafts.flatMap((draft) =>
         draft.decision === "approved" && !draft.filed ? [repos.get(draft.key)!] : [],
@@ -264,18 +273,18 @@ export async function fileShard(
     );
     const matches = new Map<string, WorkItemMatch>();
     for (const repositoryId of needed) {
-      matches.set(repositoryId, await filingTarget(db, organizationId, repositoryId));
+      matches.set(repositoryId, await filingTarget(tx, organizationId, repositoryId));
     }
-    if (!feature.parentIssue && !matches.has(firstRepo)) {
+    if (!feature.parentIssue && firstRepo && !matches.has(firstRepo)) {
       const provider = matches.values().next().value?.tracker ?? DEFAULT_TRACKER_PROVIDER;
-      const integration = await getIntegration(db, organizationId, provider);
+      const integration = await getIntegration(tx, organizationId, provider);
       if (integration?.featureMapping === "parent-issue") {
-        matches.set(firstRepo, await filingTarget(db, organizationId, firstRepo));
+        matches.set(firstRepo, await filingTarget(tx, organizationId, firstRepo));
       }
     }
     const drafts = locked.drafts.map((draft) =>
       draft.decision === "approved" && !draft.filed
-        ? { ...draft, repositoryId: repos.get(draft.key)! }
+        ? { ...draft, repositoryId: repos.get(draft.key) as string }
         : draft,
     );
     const shard = (await updateFeatureShard(

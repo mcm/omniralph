@@ -994,19 +994,24 @@ drafts wait for review (`review`), each with the verifier's notes, and what stil
 on the page ("Still open after the last round"). Any member of the organization edits a draft's
 title and description, remove it or approve it (`PATCH /api/ui/features/{id}/shard/drafts/{key}`),
 and once every draft is decided, **File N epics** (`POST /api/ui/features/{id}/shard/file`,
-`{ repositoryId }`) files the approved ones in the team, project and labels of that repo's work
-item match:
+`{ drafts: [{ key, repositoryId }] }`) files each approved draft in the team, project and labels
+of its own repo's work item match, so a feature's epics can go to different repos. Each approved
+draft picks its repo on its card (**File in**), or all at once with **File all in**. An approved
+draft not filed yet needs a repo, from the request or recorded by an earlier try; every repo is
+checked before anything is filed. The sharding records the first approved draft's repo:
 
 - Each `dependsOn` between approved drafts becomes a blocks relation between their epics; filing
   makes no other relation, and a dependency on a removed draft is dropped.
 - Each epic is linked to the feature (`feature_epics`) and gets the triage label, so the triage
   loop gives it its tasks.
 - With the feature mapping set to `parent-issue`, the feature gets a parent issue in the tracker
-  the first time (kept on `features.parent_issue`) and every epic is filed under it.
+  the first time (kept on `features.parent_issue`), in the team of the first approved draft's
+  repo, and every epic is filed under it, whatever its team.
 
-Filing records each epic on its draft as soon as it exists, so a tracker that fails part way sends
-the drafts back to review with the error, and filing again finishes the rest without filing
-anything twice. `DELETE /api/ui/features/{id}/shard` discards drafts that are drafting or waiting
+Filing records each draft's repo when it starts and each epic on its draft as soon as it exists,
+so a tracker that fails part way sends the drafts back to review with the error, and filing again
+(even with `{ drafts: [] }`) finishes the rest in the repos they recorded without filing anything
+twice. A filed draft needs no repo: nothing more is filed for it. `DELETE /api/ui/features/{id}/shard` discards drafts that are drafting or waiting
 for review; `GET` reads the newest sharding with its rounds.
 
 ### A feature's progress

@@ -8,6 +8,7 @@ import {
   createFeature,
   createOrganization,
   featureEpics,
+  featureShards,
   getJob,
   jobs,
   listRunIterations,
@@ -840,5 +841,50 @@ describe.skipIf(!databaseAvailable)("sharding a feature's plan into reviewed epi
       ["ENG-1", "ENG-2"].map((ref) => linear.getIssue(ref)),
     );
     expect([...linear.blocks.entries()]).toEqual([[review!.id, [storage!.id]]]);
+  });
+
+  it("finishes a filing whose filed draft has no repo left, filing the rest in the repo chosen for them", async () => {
+    const id = await reviewed();
+    await patch(id, "E1", { decision: "approved" });
+    await patch(id, "E2", { decision: "approved" });
+    const linear = state.linear;
+    const createIssue = linear.createIssue.bind(linear);
+    let calls = 0;
+    linear.createIssue = async (input) => {
+      calls += 1;
+      if (calls === 2) throw new Error("Linear is down");
+      return createIssue(input);
+    };
+    const failed = await file(id, {
+      drafts: [
+        { key: "E1", repositoryId: apiRepositoryId },
+        { key: "E2", repositoryId: apiRepositoryId },
+      ],
+    });
+    expect(failed).toMatchObject({ status: 502, body: { code: "filing_failed" } });
+
+    // As a filing from before drafts recorded their repo, whose repo was deleted since: E1 is
+    // filed with no repo anywhere, E2 still to file.
+    const [row] = await db.select().from(featureShards).where(eq(featureShards.featureId, id));
+    await db
+      .update(featureShards)
+      .set({
+        repositoryId: null,
+        drafts: row!.drafts.map(({ repositoryId: _, ...draft }) => draft),
+      })
+      .where(eq(featureShards.id, row!.id));
+
+    // The client sends a repo only for E2, the one draft it still shows a select for.
+    const retried = await file(id, { drafts: [{ key: "E2", repositoryId: apiRepositoryId }] });
+    expect(retried.status, JSON.stringify(retried.body)).toBe(200);
+    // The sharding records the first approved draft that has a repo.
+    expect(view(retried.body).shard).toMatchObject({
+      status: "filed",
+      repositoryId: apiRepositoryId,
+    });
+    expect(linear.created.map((c) => [c.title, c.teamId])).toEqual([
+      ["Epic E1", "team-2"],
+      ["Epic E2", "team-2"],
+    ]);
   });
 });
