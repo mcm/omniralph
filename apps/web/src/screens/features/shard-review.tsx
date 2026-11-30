@@ -172,7 +172,7 @@ export function ShardPanel({ feature, editable }: ShardPanelProps) {
       ) : !view ? null : !shard ? (
         <p className="or-feature__note">{NO_SHARD}</p>
       ) : (
-        <ShardBody feature={feature} view={view} shard={shard} editable={editable} />
+        <ShardBody key={shard.id} feature={feature} view={view} shard={shard} editable={editable} />
       )}
 
       <ConfirmDialog

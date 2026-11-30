@@ -430,7 +430,7 @@ export async function connectRepository(
  * whenever a user asks for the repository).
  */
 export async function getRepository(
-  db: Database,
+  db: Pick<Database, "select">,
   id: string,
   organizationId?: string,
 ): Promise<Repository | null> {
