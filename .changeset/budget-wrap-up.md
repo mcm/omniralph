@@ -1,5 +1,0 @@
----
-"@omniralph/agent": patch
----
-
-Token budgets count cache reads at a tenth of a token (`budgetTokens` in `@omniralph/shared`, about what they cost), and a session whose budget is spent gets to report what it has instead of stopping empty-handed. Every turn re-sends the session's whole context, mostly as cache reads, so counting them in full spent a budget on the same tokens again each turn: a plan critic (`builtin:critique-plan`, 150,000 tokens) reading a few large files in its second turn was cut off in its third without a critique, and every triage of the work item was left with the open question of checking its draft by hand. Once a tool call's turn would cross the budget, the session is told its budget is spent and every tool call but its structured result (`StructuredOutput`) is denied; it stops with `budget_exhausted` only when it works on for more than 2 turns or 25% of the budget more. Reporting its structured result no longer counts as another turn, so a session answering at the cap isn't stopped mid-answer. Reviews count their budgets the same way.
