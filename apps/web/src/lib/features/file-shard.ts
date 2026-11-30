@@ -21,11 +21,15 @@ import {
   TrackerCapabilityError,
   type TrackerGateway,
 } from "@omniralph/tracker";
-import type { FeatureShardView, FileShardBody } from "@/lib/api/feature-shards";
+import {
+  CHOOSE_REPO_MESSAGE,
+  type FeatureShardView,
+  type FileShardBody,
+} from "@/lib/api/feature-shards";
 import { ApiRouteError } from "@/lib/api/handler";
 import { getAppUrl } from "@/lib/app-url";
 import type { OrgUser } from "@/lib/auth/session";
-import { getTrackerGateway } from "@/lib/tracker/client";
+import { DEFAULT_TRACKER_PROVIDER, getTrackerGateway } from "@/lib/tracker/client";
 import { trackerName } from "@/lib/tracker/adapters";
 import {
   codingOffMessage,
@@ -38,6 +42,7 @@ import { workItemTrackerFor } from "@/lib/work-items/get-tracker";
 import {
   TrackerNotConnectedError,
   WorkItemProjectNotFoundError,
+  type TrackerTeam,
   type WorkItemTracker,
 } from "@/lib/work-items/tracker";
 import { ARCHIVED_MESSAGE, requireFeature } from "./manage";
@@ -45,12 +50,13 @@ import { loadShardView, NO_SHARD_MESSAGE, NOT_IN_REVIEW_MESSAGE } from "./shard"
 
 /**
  * Filing a feature's reviewed drafts as epics through the tracker gateway: each approved
- * draft becomes an epic in the team, project and labels of the chosen repo's work item match;
+ * draft becomes an epic in the team, project and labels of its own repo's work item match
+ * (a feature's epics can build in different repos);
  * each `dependsOn` between approved drafts becomes an epic→epic blocks relation (the only
  * relations filing makes); each epic is linked to the feature (`feature_epics`) and handed to
  * triage (the triage label), whose loop gives it its tasks. With the tracker's feature mapping
- * set to `parent-issue`, the feature gets a parent issue in the tracker (once) and every epic
- * is filed under it.
+ * set to `parent-issue`, the feature gets a parent issue in the tracker (once, in the team of
+ * the first approved draft's repo) and every epic is filed under it, whatever its team.
  *
  * Filing is resumable: each epic is recorded on its draft as soon as it exists, and its
  * relations, parent, link and triage once they are done, so a filing that fails part way
@@ -184,11 +190,43 @@ async function linkEpic(
   await tracker.startTriage(draft.filed.externalId);
 }
 
+/** The filing target of a draft: its repo's work item match, with the team it names. */
+interface FilingTarget {
+  match: WorkItemMatch;
+  teamId: string;
+  project: string | null;
+}
+
 /**
- * Files the approved drafts of the feature's sharding as epics (members) in the team, project
- * and labels of `repositoryId`'s work item match. 409 unless it waits for review with every
- * draft decided; 400 without an approved draft or a repo that picks up work items. A tracker
- * that fails part way keeps what was filed and sends the sharding back to review with why.
+ * The repo each approved draft is filed in: its recorded one once filed, else the request's
+ * (else the one a failed filing recorded). 400 for an approved draft left without one.
+ */
+function draftRepos(shard: FeatureShard, body: FileShardBody): Map<string, string> {
+  const chosen = new Map(body.drafts.map((draft) => [draft.key, draft.repositoryId]));
+  const repos = new Map<string, string>();
+  for (const draft of shard.drafts) {
+    if (draft.decision !== "approved") continue;
+    const repositoryId = draft.filed
+      ? (draft.repositoryId ?? shard.repositoryId ?? chosen.get(draft.key))
+      : (chosen.get(draft.key) ?? draft.repositoryId);
+    if (!repositoryId) {
+      throw new ApiRouteError(400, `${CHOOSE_REPO_MESSAGE} (${draft.key})`, "invalid_request", {
+        drafts: `${CHOOSE_REPO_MESSAGE} (${draft.key})`,
+      });
+    }
+    repos.set(draft.key, repositoryId);
+  }
+  return repos;
+}
+
+/**
+ * Files the approved drafts of the feature's sharding as epics (members), each in the team,
+ * project and labels of its own repo's work item match (`body.drafts`). 409 unless it waits
+ * for review with every draft decided; 400 without an approved draft, with an approved draft
+ * not filed yet that has no repo, or with a chosen repo that doesn't pick up work items: every
+ * chosen repo is checked before anything is filed. The sharding records the first approved
+ * draft's repo. A tracker that fails part way keeps what was filed and sends the sharding back
+ * to review with why.
  */
 export async function fileShard(
   deps: FileShardDeps,
@@ -202,9 +240,8 @@ export async function fileShard(
   const organizationId = feature.organizationId;
   const latest = await getLatestFeatureShard(db, organizationId, feature.id);
   if (!latest) throw ApiRouteError.notFound(NO_SHARD_MESSAGE);
-  const match = await filingTarget(db, organizationId, body.repositoryId);
 
-  const shard = await db.transaction(async (tx) => {
+  const { shard, matches } = await db.transaction(async (tx) => {
     const locked = await getFeatureShard(tx, organizationId, latest.id, { lock: true });
     if (locked?.status !== "review") {
       throw new ApiRouteError(409, NOT_IN_REVIEW_MESSAGE, "not_in_review");
@@ -212,26 +249,47 @@ export async function fileShard(
     if (locked.drafts.some((draft) => draft.decision === "pending")) {
       throw new ApiRouteError(409, UNDECIDED_MESSAGE, "undecided");
     }
-    if (!locked.drafts.some((draft) => draft.decision === "approved")) {
+    const first = locked.drafts.find((draft) => draft.decision === "approved");
+    if (!first) {
       throw new ApiRouteError(400, NOTHING_APPROVED_MESSAGE, "nothing_approved");
     }
-    return (await updateFeatureShard(
+    const repos = draftRepos(locked, body);
+    const firstRepo = repos.get(first.key)!;
+    // The repos to file in: each unfiled draft's, and the first draft's for a parent issue.
+    const needed = new Set(
+      locked.drafts.flatMap((draft) =>
+        draft.decision === "approved" && !draft.filed ? [repos.get(draft.key)!] : [],
+      ),
+    );
+    if (!feature.parentIssue) needed.add(firstRepo);
+    const matches = new Map<string, WorkItemMatch>();
+    for (const repositoryId of needed) {
+      matches.set(repositoryId, await filingTarget(db, organizationId, repositoryId));
+    }
+    const drafts = locked.drafts.map((draft) =>
+      draft.decision === "approved" && !draft.filed
+        ? { ...draft, repositoryId: repos.get(draft.key)! }
+        : draft,
+    );
+    const shard = (await updateFeatureShard(
       tx,
       locked.id,
-      { status: "filing", repositoryId: body.repositoryId, error: null },
+      { status: "filing", repositoryId: firstRepo, drafts, error: null },
       "review",
     ))!;
+    return { shard, matches };
   });
 
-  const name = trackerName(match.tracker);
+  const tracker = matches.values().next().value?.tracker ?? DEFAULT_TRACKER_PROVIDER;
+  const name = trackerName(tracker);
   try {
-    await fileDrafts(deps, feature, shard, match);
+    await fileDrafts(deps, feature, shard, matches);
   } catch (error) {
     const reason =
       error instanceof ApiRouteError
         ? error.message
         : error instanceof TrackerNotConnectedError
-          ? trackerNotConnectedMessage(match.tracker)
+          ? trackerNotConnectedMessage(tracker)
           : error instanceof TrackerCapabilityError
             ? NO_PARENT_ISSUES_MESSAGE(name)
             : error instanceof WorkItemProjectNotFoundError
@@ -256,22 +314,38 @@ async function fileDrafts(
   deps: FileShardDeps,
   feature: FeatureWithRepository,
   shard: FeatureShard,
-  match: WorkItemMatch,
+  matches: ReadonlyMap<string, WorkItemMatch>,
 ): Promise<void> {
   const { db } = deps;
   const organizationId = feature.organizationId;
   const gateway = await (deps.gateway ?? (() => getTrackerGateway({ db, organizationId })))();
-  if (gateway.provider !== match.tracker) {
+  if ([...matches.values()].some((match) => match.tracker !== gateway.provider)) {
     throw new TrackerNotConnectedError();
   }
   const tracker = await workItemTrackerFor({ db, organizationId, gateway });
-  const team = (await tracker.teams()).find(
-    (candidate) => candidate.key.toLowerCase() === match.team.toLowerCase(),
-  );
-  if (!team) {
-    throw new ApiRouteError(400, unknownTeamMessage(match.tracker, match.team), "unknown_team");
+
+  // Each repo's team (looked up once), project and labels, resolved before anything is filed.
+  let teams: TrackerTeam[] | null = null;
+  const targets = new Map<string, FilingTarget>();
+  for (const [repositoryId, match] of matches) {
+    teams ??= await tracker.teams();
+    const team = teams.find(
+      (candidate) => candidate.key.toLowerCase() === match.team.toLowerCase(),
+    );
+    if (!team) {
+      throw new ApiRouteError(400, unknownTeamMessage(match.tracker, match.team), "unknown_team");
+    }
+    targets.set(repositoryId, {
+      match,
+      teamId: team.id,
+      project: !match.withoutProject && match.project !== null ? match.project : null,
+    });
   }
-  const project = !match.withoutProject && match.project !== null ? match.project : null;
+  const targetOf = (repositoryId: string | undefined | null): FilingTarget => {
+    const target = repositoryId ? targets.get(repositoryId) : undefined;
+    if (!target) throw new Error(`No filing target for repo ${repositoryId ?? "(none)"}`);
+    return target;
+  };
 
   const integration = await getIntegration(db, organizationId, gateway.provider);
   const mapping = integration?.featureMapping ?? "omniralph";
@@ -280,15 +354,19 @@ async function fileDrafts(
     if (!hasCapability(gateway, "parentIssues")) {
       throw new TrackerCapabilityError(gateway.provider, "parentIssues");
     }
-    parent = await ensureParentIssue(db, gateway, feature, { teamId: team.id, project });
+    // Made once, in the team (and project) of the first approved draft's repo.
+    parent =
+      feature.parentIssue ??
+      (await ensureParentIssue(db, gateway, feature, targetOf(shard.repositoryId)));
   }
 
   const drafts = [...shard.drafts];
-  // File every approved draft not filed yet, recording each at once.
+  // File every approved draft not filed yet, each in its own repo's target, recording each at once.
   for (const [index, draft] of drafts.entries()) {
     if (draft.decision !== "approved" || draft.filed) continue;
+    const { match, teamId, project } = targetOf(draft.repositoryId);
     const item = await tracker.create({
-      teamId: team.id,
+      teamId,
       ...(project !== null && { projectName: project }),
       ...(match.labels.length > 0 && { labels: [...match.labels] }),
       title: draft.title,

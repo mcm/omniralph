@@ -1582,6 +1582,12 @@ export interface FeatureShardDraft {
   /** A person changed its title or description. */
   edited: boolean;
   filed: FeatureShardFiled | null;
+  /**
+   * The repo whose work item match it is filed in, recorded when a filing starts (so a retry
+   * files it in the same repo); absent on drafts never filed, and on drafts filed before each
+   * draft had its own repo (those were filed in the sharding's `repositoryId`).
+   */
+  repositoryId?: string;
 }
 
 /**
