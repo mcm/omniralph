@@ -226,6 +226,38 @@ describe("classifyWebhook", () => {
     }
   });
 
+  it("classifies an update that sets the delegate, with or without a state change", () => {
+    // Linear's `updatedFrom` holds the previous delegate (null when there was none).
+    const update = (before: Record<string, unknown>, delegateId: string | null) => ({
+      type: "Issue",
+      action: "update",
+      updatedFrom: before,
+      data: { id: "i5", identifier: "TOOL-5", state: { type: "unstarted" }, delegateId },
+    });
+    expect(classifyWebhook(update({ delegateId: null }, "om"))).toEqual({
+      kind: "issue_delegate_set",
+      issueId: "i5",
+      identifier: "TOOL-5",
+      delegateId: "om",
+    });
+    expect(classifyWebhook(update({ delegateId: "other" }, "om"))).toMatchObject({
+      kind: "issue_delegate_set",
+      delegateId: "om",
+    });
+    expect(classifyWebhook(update({ stateId: "old", delegateId: null }, "om"))).toMatchObject({
+      kind: "issue_state_changed",
+      delegateId: "om",
+    });
+    // Removing the delegate sets none.
+    expect(classifyWebhook(update({ delegateId: "om" }, null))).toMatchObject({
+      kind: "ignored",
+      code: "issue_unchanged",
+    });
+    expect(classifyWebhook(update({ stateId: "old", delegateId: "om" }, null))).not.toHaveProperty(
+      "delegateId",
+    );
+  });
+
   it("ignores other label changes", () => {
     const update = (
       labels: Array<{ id: string; name: string }>,

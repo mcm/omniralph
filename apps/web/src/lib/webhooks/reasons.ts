@@ -37,7 +37,7 @@ export const WEBHOOK_IGNORE_REASONS = {
   unknown_workspace: (p) =>
     `This ${CONNECTION_PROVIDER_LABELS[p]} workspace isn't connected to Omniralph`,
   issue_without_id: () => "The issue event has no issue ID",
-  issue_unchanged: () => "The issue changed, but not its state or triage label",
+  issue_unchanged: () => "The issue changed, but not its state, triage label or delegate",
   no_agent_session: () => "The agent session event has no session",
   agent_session_without_issue: () => "The agent session isn't on an issue",
   no_run: () => "The event didn't start or reach a run",

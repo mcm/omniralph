@@ -57,6 +57,8 @@ export interface IssueStateChangedEvent {
    * labelling at once): triage starts after the state change.
    */
   triageLabelId?: string;
+  /** The same update also set the issue's delegate (see `IssueDelegateSetEvent`). */
+  delegateId?: string;
 }
 
 /** An issue update added a triage label (`coding:triage`): triage the issue. */
@@ -65,6 +67,19 @@ export interface TriageRequestedEvent {
   issueId: string;
   identifier?: string;
   labelId: string;
+}
+
+/**
+ * An issue update set its delegate (to Om or anyone else: the parser doesn't know Om's
+ * user). A delegation to Om normally also opens an agent session (`issue_delegated`), but
+ * a tracker that reuses Om's open session on the issue sends nothing more, so this update
+ * is all there is to go on.
+ */
+export interface IssueDelegateSetEvent {
+  kind: "issue_delegate_set";
+  issueId: string;
+  identifier?: string;
+  delegateId: string;
 }
 
 /** Why a parser ignores a delivery (the delivery log's reason codes). */
@@ -92,6 +107,7 @@ export type TrackerEvent =
   | SessionPromptedEvent
   | IssueStateChangedEvent
   | TriageRequestedEvent
+  | IssueDelegateSetEvent
   | IgnoredTrackerEvent;
 
 /** An event orchestration acts on. */

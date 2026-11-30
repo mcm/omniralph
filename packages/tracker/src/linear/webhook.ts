@@ -100,6 +100,17 @@ function addedTriageLabel(payload: Record<string, unknown>): string | undefined 
   return label ? str(label.id) : undefined;
 }
 
+/**
+ * The new delegate's ID when the update set one: `updatedFrom` holds the previous
+ * `delegateId` (null when there was none), `data` the current one.
+ */
+function setDelegate(payload: Record<string, unknown>): string | undefined {
+  const before = obj(payload.updatedFrom);
+  if (payload.action !== "update" || !("delegateId" in before)) return undefined;
+  const delegateId = str(obj(payload.data).delegateId);
+  return delegateId && delegateId !== before.delegateId ? delegateId : undefined;
+}
+
 function classifyIssueWebhook(payload: Record<string, unknown>): TrackerEvent {
   const data = obj(payload.data);
   const issueId = str(data.id);
@@ -112,13 +123,18 @@ function classifyIssueWebhook(payload: Record<string, unknown>): TrackerEvent {
     if (labelId) {
       return { kind: "triage_requested", issueId, identifier: str(data.identifier), labelId };
     }
+    const delegateId = setDelegate(payload);
+    if (delegateId) {
+      return { kind: "issue_delegate_set", issueId, identifier: str(data.identifier), delegateId };
+    }
     return {
       kind: "ignored",
       code: "issue_unchanged",
-      reason: "issue update without state change",
+      reason: "issue update without a state, triage label or delegate change",
     };
   }
   const triageLabelId = removed ? undefined : addedTriageLabel(payload);
+  const delegateId = removed ? undefined : setDelegate(payload);
   const stateType = str(obj(data.state).type);
   return {
     kind: "issue_state_changed",
@@ -127,13 +143,14 @@ function classifyIssueWebhook(payload: Record<string, unknown>): TrackerEvent {
     ...(stateType && isWorkflowStateType(stateType) && { stateType }),
     removed,
     ...(triageLabelId ? { triageLabelId } : {}),
+    ...(delegateId ? { delegateId } : {}),
   };
 }
 
 /**
  * A verified delivery as a neutral event: a new agent session is a delegation or a
- * mention, a reply in one is a prompt, an issue update is a state change or a triage
- * request; anything else is ignored with the delivery log's reason.
+ * mention, a reply in one is a prompt, an issue update is a state change, a triage
+ * request or a new delegate; anything else is ignored with the delivery log's reason.
  */
 export function classifyWebhook(payload: Record<string, unknown>): TrackerEvent {
   if (payload.type === "Issue") return classifyIssueWebhook(payload);

@@ -123,6 +123,8 @@ export class FakeTrackerGateway implements TrackerGateway {
   issueLists: ListIssuesFilter[] = [];
   /** Every session `sessions.createSessionOnIssue` opened, in order. */
   sessionsCreated: Array<{ issueId: string; sessionId: string }> = [];
+  /** Issue ID -> the sessions `sessions.listOpenSessions` finds on it (none by default). */
+  openSessions = new Map<string, string[]>();
   activities: FakeActivity[] = [];
   /** Session ID -> every plan posted, in order. */
   plans = new Map<string, PlanStep[][]>();
@@ -474,6 +476,10 @@ export class FakeTrackerGateway implements TrackerGateway {
         this.fail("addExternalUrl");
         this.findSession(sessionId);
         this.urls.push({ sessionId, label, url });
+      },
+      listOpenSessions: async (issueId) => {
+        this.fail("listOpenSessions");
+        return [...(this.openSessions.get(this.find(issueId).id) ?? [])];
       },
     };
   }
