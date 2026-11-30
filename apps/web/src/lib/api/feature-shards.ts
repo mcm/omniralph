@@ -41,6 +41,8 @@ export const featureShardDraftSchema = z.object({
   edited: z.boolean(),
   /** The epic it was filed as, once filed. */
   filed: z.object({ identifier: z.string(), url: z.string() }).nullable(),
+  /** The repo whose team, project and labels it is (or was) filed in, once chosen for a filing. */
+  repositoryId: z.string().nullable(),
 });
 export type FeatureShardDraftRow = z.infer<typeof featureShardDraftSchema>;
 
@@ -116,8 +118,24 @@ export const updateShardDraftBodySchema = z
   );
 export type UpdateShardDraftBody = z.infer<typeof updateShardDraftBodySchema>;
 
-/** `POST /api/ui/features/{id}/shard/file`: files the approved drafts in the repo's team and project. */
+export const CHOOSE_REPO_MESSAGE = "Choose a repo.";
+export const DUPLICATE_DRAFT_MESSAGE = "Choose one repo for each draft.";
+
+/**
+ * `POST /api/ui/features/{id}/shard/file`: files each approved draft in the team, project and
+ * labels of its own repo's work item match. Every approved draft not filed yet needs a repo;
+ * entries for other drafts are ignored.
+ */
 export const fileShardBodySchema = z.strictObject({
-  repositoryId: z.uuid({ error: "Choose a repo." }),
+  drafts: z
+    .array(
+      z.strictObject({
+        key: z.string().min(1),
+        repositoryId: z.uuid({ error: CHOOSE_REPO_MESSAGE }),
+      }),
+    )
+    .refine((drafts) => new Set(drafts.map((draft) => draft.key)).size === drafts.length, {
+      error: DUPLICATE_DRAFT_MESSAGE,
+    }),
 });
 export type FileShardBody = z.infer<typeof fileShardBodySchema>;

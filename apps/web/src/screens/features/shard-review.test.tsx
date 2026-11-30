@@ -23,6 +23,8 @@ import type { FeatureRow } from "@/lib/api/features";
 import {
   DISCARD_ACTION,
   FILE_ACTION,
+  FILE_ALL_IN_LABEL,
+  FILE_IN_LABEL,
   LEFTOVERS_TITLE,
   MAPPING_OMNIRALPH,
   MAPPING_PARENT_ISSUE,
@@ -73,6 +75,7 @@ function draftRow(
     decision: "pending",
     edited: false,
     filed: null,
+    repositoryId: null,
     ...overrides,
   };
 }
@@ -275,16 +278,95 @@ describe("the feature's epics", () => {
     ]);
 
     expect(screen.getByText(new RegExp(MAPPING_OMNIRALPH.replace(/[.;]/g, ".")))).toBeTruthy();
-    const repo = (await screen.findByRole("combobox", { name: "File in" })) as HTMLSelectElement;
+    // The approved draft picks its repo; the removed one has none to pick.
+    const approvedCard = await draftCard("E1");
+    const repo = (await within(approvedCard).findByRole("combobox", {
+      name: FILE_IN_LABEL,
+    })) as HTMLSelectElement;
     await waitFor(() => expect(repo.value).toBe(REPO_ID));
-    expect(screen.getByText("Team ENG, project Portal.")).toBeTruthy();
+    expect([...repo.options].map((option) => option.text)).toEqual(["acme/portal", "acme/api"]);
+    expect(within(approvedCard).getByText("Team ENG, project Portal.")).toBeTruthy();
+    expect(within(await draftCard("E2")).queryByRole("combobox")).toBeNull();
     await userEvent.selectOptions(repo, OTHER_REPO_ID);
+    expect(within(approvedCard).getByText("Team API.")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: FILE_ACTION(1) }));
 
     expect(await screen.findByText("Filed as ENG-1")).toBeTruthy();
     const posted = seen.find((request) => request.path === `${SHARD_PATH}/file`);
-    expect(posted?.body).toEqual({ repositoryId: OTHER_REPO_ID });
+    expect(posted?.body).toEqual({ drafts: [{ key: "E1", repositoryId: OTHER_REPO_ID }] });
     expect(ui.toast).toHaveBeenCalledWith("Filed 1 epic. Om is triaging it into tasks.");
+  });
+
+  it("sets every draft's repo with File all in, and still lets each draft change its own", async () => {
+    current = {
+      ...current,
+      shard: shardRow({
+        drafts: [
+          draftRow("E1", { decision: "approved" }),
+          draftRow("E2", { decision: "approved", repositoryId: OTHER_REPO_ID }),
+          draftRow("E3", { decision: "removed" }),
+        ],
+      }),
+    };
+    renderPanel();
+    const repoOf = async (key: string) =>
+      (await within(await draftCard(key)).findByRole("combobox", {
+        name: FILE_IN_LABEL,
+      })) as HTMLSelectElement;
+    // Each draft defaults to its recorded repo, else the feature's; File all in shows they differ.
+    await waitFor(async () => expect((await repoOf("E1")).value).toBe(REPO_ID));
+    expect((await repoOf("E2")).value).toBe(OTHER_REPO_ID);
+    const all = screen.getByRole("combobox", { name: FILE_ALL_IN_LABEL }) as HTMLSelectElement;
+    expect(all.value).toBe("");
+
+    await userEvent.selectOptions(all, OTHER_REPO_ID);
+    expect((await repoOf("E1")).value).toBe(OTHER_REPO_ID);
+    expect((await repoOf("E2")).value).toBe(OTHER_REPO_ID);
+    expect(all.value).toBe(OTHER_REPO_ID);
+
+    await userEvent.selectOptions(await repoOf("E2"), REPO_ID);
+    expect(all.value).toBe("");
+    await userEvent.click(screen.getByRole("button", { name: FILE_ACTION(2) }));
+
+    expect(await screen.findByText("Filed as ENG-2")).toBeTruthy();
+    const posted = seen.find((request) => request.path === `${SHARD_PATH}/file`);
+    expect(posted?.body).toEqual({
+      drafts: [
+        { key: "E1", repositoryId: OTHER_REPO_ID },
+        { key: "E2", repositoryId: REPO_ID },
+      ],
+    });
+  });
+
+  it("shows a filed draft's link without a repo to pick, and files the rest", async () => {
+    current = {
+      ...current,
+      shard: shardRow({
+        error: "Linear didn't take every epic (Linear is down).",
+        drafts: [
+          draftRow("E1", {
+            decision: "approved",
+            repositoryId: OTHER_REPO_ID,
+            filed: { identifier: "ENG-1", url: "https://linear.app/x" },
+          }),
+          draftRow("E2", { decision: "approved", repositoryId: OTHER_REPO_ID }),
+        ],
+      }),
+    };
+    renderPanel();
+    const filed = await draftCard("E1");
+    expect(within(filed).getByRole("link", { name: "Filed as ENG-1" })).toBeTruthy();
+    expect(within(filed).queryByRole("combobox")).toBeNull();
+    const rest = (await within(await draftCard("E2")).findByRole("combobox", {
+      name: FILE_IN_LABEL,
+    })) as HTMLSelectElement;
+    await waitFor(() => expect(rest.value).toBe(OTHER_REPO_ID));
+    await userEvent.click(screen.getByRole("button", { name: FILE_ACTION(2) }));
+    await waitFor(() =>
+      expect(seen.find((request) => request.path === `${SHARD_PATH}/file`)?.body).toEqual({
+        drafts: [{ key: "E2", repositoryId: OTHER_REPO_ID }],
+      }),
+    );
   });
 
   it("says the epics are filed under the feature's parent issue with that mapping", async () => {

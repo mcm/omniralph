@@ -86,6 +86,7 @@ export function shardRow(
       decision: draft.decision,
       edited: draft.edited,
       filed: draft.filed ? { identifier: draft.filed.identifier, url: draft.filed.url } : null,
+      repositoryId: draft.repositoryId ?? null,
     })),
     exempt: shard.exempt,
     summary: shard.summary,

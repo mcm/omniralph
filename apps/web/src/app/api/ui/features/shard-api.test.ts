@@ -174,6 +174,15 @@ describe.skipIf(!databaseAvailable)("sharding a feature's plan into reviewed epi
   let db: Database;
   let integrationId: string;
   let repositoryId: string;
+  /** A second repo, filing in another team without a project. */
+  let apiRepositoryId: string;
+  /** A repo with Coding off. */
+  let offRepositoryId: string;
+
+  /** Every draft (E1 to E3) in `repo`: the request ignores the ones not approved. */
+  const allIn = (repo: string) => ({
+    drafts: ["E1", "E2", "E3"].map((key) => ({ key, repositoryId: repo })),
+  });
 
   async function call(
     handler: (request: Request, context: { params: Promise<never> }) => Promise<Response>,
@@ -217,7 +226,7 @@ describe.skipIf(!databaseAvailable)("sharding a feature's plan into reviewed epi
       },
       body,
     );
-  const file = (featureId: string, body: unknown = { repositoryId }) =>
+  const file = (featureId: string, body: unknown = allIn(repositoryId)) =>
     call(
       fileRoute.POST,
       `/api/ui/features/${featureId}/shard/file`,
@@ -360,6 +369,37 @@ describe.skipIf(!databaseAvailable)("sharding a feature's plan into reviewed epi
       },
     });
     await setCodingEnabled(db, repositoryId, true);
+    ({ id: apiRepositoryId } = await connectRepository(db, {
+      connectionId: connection.id,
+      provider: "github",
+      externalId: "acme/api",
+      fullPath: "acme/api",
+    }));
+    await saveWorkItemMatch(db, {
+      organizationId: org.id,
+      repositoryId: apiRepositoryId,
+      userId: null,
+      match: {
+        tracker: "linear",
+        team: "API",
+        project: null,
+        withoutProject: true,
+        labels: ["api"],
+      },
+    });
+    await setCodingEnabled(db, apiRepositoryId, true);
+    ({ id: offRepositoryId } = await connectRepository(db, {
+      connectionId: connection.id,
+      provider: "github",
+      externalId: "acme/legacy",
+      fullPath: "acme/legacy",
+    }));
+    await saveWorkItemMatch(db, {
+      organizationId: org.id,
+      repositoryId: offRepositoryId,
+      userId: null,
+      match: { tracker: "linear", team: "ENG", project: null, withoutProject: true, labels: [] },
+    });
     const integration = await saveIntegration(db, {
       organizationId: org.id,
       provider: "linear",
@@ -380,6 +420,10 @@ describe.skipIf(!databaseAvailable)("sharding a feature's plan into reviewed epi
   beforeEach(async () => {
     state.role = "admin";
     state.linear = new FakeLinearGateway();
+    state.linear.teams = [
+      { id: "team-1", key: "ENG", name: "Engineering" },
+      { id: "team-2", key: "API", name: "API" },
+    ] as typeof state.linear.teams;
     state.linear.projects = [
       { id: "project-planner", name: "Planner" },
     ] as typeof state.linear.projects;
@@ -595,7 +639,7 @@ describe.skipIf(!databaseAvailable)("sharding a feature's plan into reviewed epi
     await patch(id, "E1", { decision: "approved" });
     await patch(id, "E2", { decision: "removed" });
     await patch(id, "E3", { decision: "approved", title: "Review the drafts" });
-    expect(await file(id, { repositoryId: "00000000-0000-4000-8000-000000000000" })).toMatchObject({
+    expect(await file(id, allIn("00000000-0000-4000-8000-000000000000"))).toMatchObject({
       status: 400,
       body: { code: "repository_not_found" },
     });
@@ -605,12 +649,14 @@ describe.skipIf(!databaseAvailable)("sharding a feature's plan into reviewed epi
     const shard = view(filed.body).shard!;
     expect(shard.status).toBe("filed");
     expect(shard.drafts.map((d) => d.filed?.identifier ?? null)).toEqual(["ENG-1", null, "ENG-2"]);
+    expect(shard.repositoryId).toBe(repositoryId);
+    expect(shard.drafts.map((d) => d.repositoryId)).toEqual([repositoryId, null, repositoryId]);
 
     // The epics, in the repo's team, project and labels, under no parent.
     const linear = state.linear;
-    expect(linear.created.map((c) => [c.title, c.projectId, c.labels])).toEqual([
-      ["Epic E1", "project-planner", ["planner"]],
-      ["Review the drafts", "project-planner", ["planner"]],
+    expect(linear.created.map((c) => [c.title, c.teamId, c.projectId, c.labels])).toEqual([
+      ["Epic E1", "team-1", "project-planner", ["planner"]],
+      ["Review the drafts", "team-1", "project-planner", ["planner"]],
     ]);
     const [storage, review] = await Promise.all([
       linear.getIssue("ENG-1"),
@@ -679,5 +725,118 @@ describe.skipIf(!databaseAvailable)("sharding a feature's plan into reviewed epi
       state.linear.getIssue("ENG-2"),
     ]);
     expect([...state.linear.blocks.entries()]).toEqual([[second.id, [first.id]]]);
+  });
+
+  it("files each draft in its own repo's team, project and labels, under one parent issue", async () => {
+    await setIntegrationFeatureMapping(db, integrationId, "parent-issue");
+    const id = await reviewed();
+    await patch(id, "E1", { decision: "approved" });
+    await patch(id, "E2", { decision: "approved" });
+    const body = {
+      drafts: [
+        { key: "E1", repositoryId: apiRepositoryId },
+        { key: "E2", repositoryId },
+      ],
+    };
+
+    const filed = await file(id, body);
+    expect(filed.status, JSON.stringify(filed.body)).toBe(200);
+    const result = view(filed.body);
+    // The sharding records the first approved draft's repo; each draft its own.
+    expect(result.shard!.repositoryId).toBe(apiRepositoryId);
+    expect(result.shard!.drafts.map((d) => d.repositoryId)).toEqual([
+      apiRepositoryId,
+      repositoryId,
+    ]);
+
+    const linear = state.linear;
+    // The parent issue first, in the first approved draft's repo's team (API, no project).
+    expect(linear.created.map((c) => [c.title, c.teamId, c.projectId, c.labels ?? []])).toEqual([
+      ["Feature planning", "team-2", undefined, []],
+      ["Epic E1", "team-2", undefined, ["api"]],
+      ["Epic E2", "team-1", "project-planner", ["planner"]],
+    ]);
+    const [parent, api, planner] = await Promise.all(
+      ["ENG-1", "ENG-2", "ENG-3"].map((ref) => linear.getIssue(ref)),
+    );
+    expect(result.parentIssue).toMatchObject({ identifier: parent!.identifier });
+    // Every epic under the one parent, whatever its team; E2 still waits for E1.
+    expect([api!.parentId, planner!.parentId]).toEqual([parent!.id, parent!.id]);
+    expect([...linear.blocks.entries()]).toEqual([[planner!.id, [api!.id]]]);
+    expect(api!.labels).toContain(TRIAGE_LABEL);
+    expect(planner!.labels).toContain(TRIAGE_LABEL);
+    const links = await db.select().from(featureEpics).where(eq(featureEpics.featureId, id));
+    expect(links.map((l) => l.externalId).toSorted()).toEqual([api!.id, planner!.id].toSorted());
+  });
+
+  it("checks every chosen repo before filing anything, and needs a repo for each approved draft", async () => {
+    await setIntegrationFeatureMapping(db, integrationId, "parent-issue");
+    const id = await reviewed();
+    await patch(id, "E1", { decision: "approved" });
+    await patch(id, "E2", { decision: "approved" });
+
+    expect(
+      await file(id, {
+        drafts: [
+          { key: "E1", repositoryId },
+          { key: "E2", repositoryId: offRepositoryId },
+        ],
+      }),
+    ).toMatchObject({ status: 400, body: { code: "coding_off" } });
+    expect(await file(id, { drafts: [{ key: "E1", repositoryId }] })).toMatchObject({
+      status: 400,
+      body: { code: "invalid_request" },
+    });
+    expect(await file(id, { repositoryId })).toMatchObject({
+      status: 400,
+      body: { code: "invalid_request" },
+    });
+
+    // Nothing was filed, not even the parent issue, and the drafts still wait for review.
+    expect(state.linear.created).toEqual([]);
+    const after = await get(id);
+    expect(after.parentIssue).toBeNull();
+    expect(after.shard).toMatchObject({ status: "review", error: null });
+    expect(after.shard!.drafts.map((d) => d.repositoryId)).toEqual([null, null]);
+  });
+
+  it("files the rest of a partly failed filing in the repos each draft recorded", async () => {
+    const id = await reviewed();
+    await patch(id, "E1", { decision: "approved" });
+    await patch(id, "E2", { decision: "approved" });
+    const linear = state.linear;
+    const createIssue = linear.createIssue.bind(linear);
+    let calls = 0;
+    linear.createIssue = async (input) => {
+      calls += 1;
+      if (calls === 2) throw new Error("Linear is down");
+      return createIssue(input);
+    };
+
+    const failed = await file(id, {
+      drafts: [
+        { key: "E1", repositoryId },
+        { key: "E2", repositoryId: apiRepositoryId },
+      ],
+    });
+    expect(failed).toMatchObject({ status: 502, body: { code: "filing_failed" } });
+    const back = (await get(id)).shard!;
+    expect(back.drafts.map((d) => [d.filed?.identifier ?? null, d.repositoryId])).toEqual([
+      ["ENG-1", repositoryId],
+      [null, apiRepositoryId],
+    ]);
+
+    // The retry names no repo: each draft is filed in the one it recorded, E1 not again.
+    const retried = await file(id, { drafts: [] });
+    expect(retried.status, JSON.stringify(retried.body)).toBe(200);
+    expect(view(retried.body).shard).toMatchObject({ status: "filed", repositoryId });
+    expect(linear.created.map((c) => [c.title, c.teamId])).toEqual([
+      ["Epic E1", "team-1"],
+      ["Epic E2", "team-2"],
+    ]);
+    const [storage, review] = await Promise.all(
+      ["ENG-1", "ENG-2"].map((ref) => linear.getIssue(ref)),
+    );
+    expect([...linear.blocks.entries()]).toEqual([[review!.id, [storage!.id]]]);
   });
 });

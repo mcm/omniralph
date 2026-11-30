@@ -49,6 +49,9 @@ export const MAPPING_PARENT_ISSUE =
 export const MAPPING_OMNIRALPH =
   "Each epic is linked to this feature in Omniralph; the tracker shows them as separate epics.";
 export const TRIAGE_NOTE = "Om then triages each filed epic into its tasks.";
+export const FILE_IN_LABEL = "File in";
+export const FILE_ALL_IN_LABEL = "File all in";
+export const MIXED_REPOS = "Different repos";
 
 const STATUS: Record<FeatureShardStatusValue, { label: string; tone: StatusTone }> = {
   drafting: { label: "Drafting", tone: "run" },
@@ -64,6 +67,27 @@ const DECISION: Record<FeatureShardDraftRow["decision"], { label: string; tone: 
   approved: { label: "Approved", tone: "good" },
   removed: { label: "Removed", tone: "neutral" },
 };
+
+type WorkItemTarget = NonNullable<ReturnType<typeof useWorkItemTargets>["data"]>["targets"][number];
+
+/** Where a repo files: "Team ENG, project Portal." */
+function targetDescription(target: WorkItemTarget | undefined): string | undefined {
+  return target
+    ? `Team ${target.team}${target.project ? `, project ${target.project}` : ""}.`
+    : undefined;
+}
+
+/** The repos the drafts can be filed in, and the one chosen for each draft. */
+interface DraftRepos {
+  options: WorkItemTarget[];
+  /** The targets are loaded. */
+  ready: boolean;
+  /** The repo a draft is filed in when nothing else says: the sharding's, the feature's or the first. */
+  preferred: string;
+  /** The repo a draft is filed in: its choice, else its recorded repo, else `preferred`. */
+  of: (draft: FeatureShardDraftRow) => string;
+  choose: (key: string, repositoryId: string) => void;
+}
 
 /** "Round 2 of 3", or "Round 2" without a cap. */
 function roundLabel(number: number, max: number | null): string {
@@ -179,6 +203,23 @@ function ShardBody({
   editable: boolean;
 }) {
   const reviewing = editable && shard.status === "review";
+  const { organization } = useCurrentUser();
+  const targets = useWorkItemTargets();
+  const options = (targets.data?.targets ?? []).filter(
+    (target) => target.organization.id === organization.id,
+  );
+  const [chosen, setChosen] = useState<Record<string, string>>({});
+  const known = (id: string | null | undefined): id is string =>
+    Boolean(id) && options.some((target) => target.repository.id === id);
+  const preferred =
+    [shard.repositoryId, feature.repository?.id].find(known) ?? options[0]?.repository.id ?? "";
+  const repos: DraftRepos = {
+    options,
+    ready: targets.isSuccess,
+    preferred,
+    of: (draft) => [chosen[draft.key], draft.repositoryId].find(known) ?? preferred,
+    choose: (key, repositoryId) => setChosen((before) => ({ ...before, [key]: repositoryId })),
+  };
   return (
     <>
       {shard.status === "canceled" ? <p className="or-feature__note">{DISCARDED_NOTE}</p> : null}
@@ -245,6 +286,7 @@ function ShardBody({
                   drafts={shard.drafts}
                   sections={shard.sections}
                   reviewing={reviewing}
+                  repos={repos}
                 />
               </li>
             ))}
@@ -264,7 +306,23 @@ function ShardBody({
         </>
       ) : null}
 
-      {reviewing ? <FileBar feature={feature} view={view} shard={shard} /> : null}
+      {reviewing ? (
+        <FileBar
+          feature={feature}
+          view={view}
+          shard={shard}
+          repos={repos}
+          chooseAll={(repositoryId) =>
+            setChosen(
+              Object.fromEntries(
+                shard.drafts.flatMap((draft) =>
+                  draft.filed ? [] : [[draft.key, repositoryId] as const],
+                ),
+              ),
+            )
+          }
+        />
+      ) : null}
       {shard.status === "filed" ? <p className="or-feature__hint">{TRIAGE_NOTE}</p> : null}
     </>
   );
@@ -282,13 +340,16 @@ function DraftCard({
   drafts,
   sections,
   reviewing,
+  repos,
 }: {
   featureId: string;
   draft: FeatureShardDraftRow;
   drafts: FeatureShardRow["drafts"];
   sections: FeatureShardRow["sections"];
   reviewing: boolean;
+  repos: DraftRepos;
 }) {
+  const repoSelectId = useId();
   const update = useUpdateShardDraft(featureId);
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState(draft.title);
@@ -403,6 +464,30 @@ function DraftCard({
           </div>
         ) : null}
 
+        {canChange && draft.decision === "approved" && repos.options.length > 0 ? (
+          <Field
+            label={FILE_IN_LABEL}
+            htmlFor={repoSelectId}
+            description={targetDescription(
+              repos.options.find((option) => option.repository.id === repos.of(draft)),
+            )}
+            stacked
+          >
+            <Select
+              id={repoSelectId}
+              value={repos.of(draft)}
+              disabled={!repos.ready}
+              onChange={(event) => repos.choose(draft.key, event.target.value)}
+            >
+              {repos.options.map((option) => (
+                <option key={option.repository.id} value={option.repository.id}>
+                  {option.repository.fullPath}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        ) : null}
+
         {canChange && !editing ? (
           <div className="or-shard-draft__actions">
             {draft.decision === "approved" ? (
@@ -486,31 +571,33 @@ function DraftCard({
   );
 }
 
-/** Where the approved drafts are filed: a repo's team and project, and how the tracker shows them. */
+/**
+ * Filing the approved drafts: File all in sets every draft's repo at once (each draft can
+ * still change its own), and how the tracker shows them.
+ */
 function FileBar({
   feature,
   view,
   shard,
+  repos,
+  chooseAll,
 }: {
   feature: FeatureRow;
   view: FeatureShardView;
   shard: FeatureShardRow;
+  repos: DraftRepos;
+  chooseAll: (repositoryId: string) => void;
 }) {
   const selectId = useId();
-  const { organization } = useCurrentUser();
-  const targets = useWorkItemTargets();
   const fileShard = useFileShard(feature.id);
-  const options = (targets.data?.targets ?? []).filter(
-    (target) => target.organization.id === organization.id,
-  );
-  const preferred = shard.repositoryId ?? feature.repository?.id ?? options[0]?.repository.id ?? "";
-  const [chosen, setChosen] = useState<string | null>(null);
-  const repositoryId = options.some((target) => target.repository.id === (chosen ?? preferred))
-    ? (chosen ?? preferred)
-    : (options[0]?.repository.id ?? "");
-  const target = options.find((option) => option.repository.id === repositoryId);
+  const unfiled = shard.drafts.filter((draft) => draft.decision === "approved" && !draft.filed);
+  const chosen = unfiled.map((draft) => ({ key: draft.key, repositoryId: repos.of(draft) }));
+  const distinct = new Set(chosen.map((draft) => draft.repositoryId));
+  // The repo every draft shares (the default with none to file), else none: they differ.
+  const all = distinct.size > 1 ? "" : ([...distinct][0] ?? repos.preferred);
   const pending = shard.drafts.filter((draft) => draft.decision === "pending").length;
   const approved = shard.drafts.filter((draft) => draft.decision === "approved").length;
+  const unchosen = chosen.some((draft) => !draft.repositoryId);
 
   return (
     <div className="or-feature-shard__file">
@@ -519,26 +606,33 @@ function FileBar({
           {shard.error}
         </p>
       ) : null}
-      {targets.isSuccess && options.length === 0 ? (
+      {repos.ready && repos.options.length === 0 ? (
         <p className="or-feature__note">{NO_TARGETS}</p>
       ) : (
         <Field
-          label="File in"
+          label={FILE_ALL_IN_LABEL}
           htmlFor={selectId}
           description={
-            target
-              ? `Team ${target.team}${target.project ? `, project ${target.project}` : ""}.`
+            all
+              ? targetDescription(repos.options.find((option) => option.repository.id === all))
               : undefined
           }
           stacked
         >
           <Select
             id={selectId}
-            value={repositoryId}
-            disabled={!targets.isSuccess}
-            onChange={(event) => setChosen(event.target.value)}
+            value={all}
+            disabled={!repos.ready}
+            onChange={(event) => {
+              if (event.target.value) chooseAll(event.target.value);
+            }}
           >
-            {options.map((option) => (
+            {all ? null : (
+              <option value="" disabled>
+                {MIXED_REPOS}
+              </option>
+            )}
+            {repos.options.map((option) => (
               <option key={option.repository.id} value={option.repository.id}>
                 {option.repository.fullPath}
               </option>
@@ -556,8 +650,8 @@ function FileBar({
       <div className="or-shard-draft__actions">
         <Button
           variant="primary"
-          disabled={fileShard.isPending || pending > 0 || approved === 0 || !repositoryId}
-          onClick={() => fileShard.mutate({ repositoryId })}
+          disabled={fileShard.isPending || pending > 0 || approved === 0 || unchosen}
+          onClick={() => fileShard.mutate({ drafts: chosen })}
         >
           {FILE_ACTION(approved)}
         </Button>
