@@ -48,6 +48,9 @@ export const FILE_ACTION = (count: number) => `File ${epics(count)}`;
 export const UNDECIDED_HINT = (count: number) =>
   `Approve or remove every draft first (${count} left).`;
 export const NOTHING_APPROVED_HINT = "Approve at least one draft to file.";
+export const FINISH_ACTION = "Finish filing";
+export const FINISH_NOTE =
+  "Every approved epic is filed. Finishing links them and starts Om's triage.";
 export const NO_TARGETS =
   "No repo picks up work items yet. Set a work item match on a repo with Coding on to file the epics.";
 export const MAPPING_PARENT_ISSUE =
@@ -317,8 +320,9 @@ function ShardBody({
     "";
   const repos: DraftRepos = {
     options,
-    ready: targets.isSuccess,
-    failed: targets.isError,
+    // Loaded options stay usable when a later refetch fails.
+    ready: targets.data !== undefined,
+    failed: targets.isLoadingError,
     fallback,
     // A new default applies to every draft not filed yet; each can still choose its own after.
     setFallback: (repositoryId) => {
@@ -392,7 +396,12 @@ function ReviewQueue({
 }) {
   const defaultRepoId = useId();
   const [filter, setFilter] = useState<Filter>("all");
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  // Pinned from the start (the queue mounts with drafts), so a decision on the shown draft
+  // doesn't move the view to another one.
+  const [selectedKey, setSelectedKey] = useState<string | null>(
+    () =>
+      (shard.drafts.find((draft) => draft.decision === "pending") ?? shard.drafts[0])?.key ?? null,
+  );
   // Unsaved edits per draft, kept while another draft is shown.
   const [edits, setEdits] = useState<Record<string, DraftEdit>>({});
   const drafts = shard.drafts;
@@ -618,10 +627,15 @@ function DraftDetail({
 
   const save = () => {
     if (titleProblem || descriptionProblem) return;
-    update.mutate(
-      { key: draft.key, title: title.trim(), description: description.trim() },
-      { onSuccess: () => onEdit(null) },
-    );
+    // Not mutate's own onSuccess: it doesn't run once another draft is shown, and the edit
+    // (kept by the queue) would stay open with the text just saved.
+    update
+      .mutateAsync({ key: draft.key, title: title.trim(), description: description.trim() })
+      .then(
+        () => onEdit(null),
+        // The mutation already shows the error, and the edit stays open to try again.
+        () => undefined,
+      );
   };
   const decide = (to: FeatureShardDraftRow["decision"]) =>
     update.mutate({ key: draft.key, decision: to });
@@ -883,18 +897,23 @@ function FileBar({
     const id = repos.of(draft);
     byRepo.set(id, [...(byRepo.get(id) ?? []), draft]);
   }
+  // Every approved draft is filed but an earlier try stopped before linking or triage: filing
+  // again finishes them, and needs no repo.
+  const finishing = approved > 0 && unfiled.length === 0;
   const reason =
     pending.length > 0
       ? UNDECIDED_HINT(pending.length)
-      : unfiled.length === 0
+      : approved === 0
         ? NOTHING_APPROVED_HINT
-        : repos.failed
-          ? TARGETS_FAILED
-          : noTargets
-            ? NO_TARGETS
-            : unchosen
-              ? TARGETS_LOADING
-              : undefined;
+        : finishing
+          ? undefined
+          : repos.failed
+            ? TARGETS_FAILED
+            : noTargets
+              ? NO_TARGETS
+              : unchosen
+                ? TARGETS_LOADING
+                : undefined;
   const mapping =
     view.featureMapping === "parent-issue"
       ? `${MAPPING_PARENT_ISSUE}${view.parentIssue ? ` (${view.parentIssue.identifier})` : ""}`
@@ -908,7 +927,7 @@ function FileBar({
           {shard.error}
         </p>
       ) : null}
-      {noTargets ? <p className="or-feature__note">{NO_TARGETS}</p> : null}
+      {noTargets && !finishing ? <p className="or-feature__note">{NO_TARGETS}</p> : null}
       {repos.failed ? <p className="or-feature__error">{TARGETS_FAILED}</p> : null}
       <div className="or-shard-review__foot-row">
         <div className="or-shard-review__progress">
@@ -958,19 +977,23 @@ function FileBar({
           disabledReason={reason}
           onClick={() => setConfirming(true)}
         >
-          {REVIEW_ACTION(unfiled.length)}
+          {finishing ? FINISH_ACTION : REVIEW_ACTION(unfiled.length)}
         </Button>
       </div>
 
       <Sheet
         open={confirming}
         onOpenChange={setConfirming}
-        title={FILE_ACTION(unfiled.length)}
-        description={`In ${byRepo.size} ${byRepo.size === 1 ? "repo" : "repos"}.${
-          removed > 0
-            ? ` ${removed} removed ${removed === 1 ? "draft isn't" : "drafts aren't"} filed.`
-            : ""
-        }`}
+        title={finishing ? FINISH_ACTION : FILE_ACTION(unfiled.length)}
+        description={
+          finishing
+            ? FINISH_NOTE
+            : `In ${byRepo.size} ${byRepo.size === 1 ? "repo" : "repos"}.${
+                removed > 0
+                  ? ` ${removed} removed ${removed === 1 ? "draft isn't" : "drafts aren't"} filed.`
+                  : ""
+              }`
+        }
         footer={
           <>
             <Button variant="ghost" onClick={() => setConfirming(false)}>
@@ -985,7 +1008,7 @@ function FileBar({
                 fileShard.mutate({ drafts: chosen }, { onSuccess: () => setConfirming(false) })
               }
             >
-              {FILE_ACTION(unfiled.length)}
+              {finishing ? FINISH_ACTION : FILE_ACTION(unfiled.length)}
             </Button>
           </>
         }
