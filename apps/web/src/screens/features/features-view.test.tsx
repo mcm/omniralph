@@ -21,9 +21,10 @@ import type {
   FeatureDocumentRow,
   FeatureRow,
 } from "@/lib/api/features";
+import type { FeatureShardDraftRow, FeatureShardRow } from "@/lib/api/feature-shards";
 import { portalRow, REPO_PORTAL } from "../repos/test-fixtures";
 import { KEEP_MINE, LOAD_THEIRS, RESTORE_VERSION, STALE_SAVE_TITLE } from "./document-editor";
-import { ARCHIVED_NOTE, FeatureDetailView } from "./feature-page";
+import { ARCHIVED_NOTE, FeatureDetailView, type FeatureTab } from "./feature-page";
 import {
   FEATURES_LOAD_FAILED,
   FeaturesView,
@@ -40,11 +41,13 @@ vi.mock("@omniralph/ui", async (importOriginal) => ({
 
 const nav = vi.hoisted(() => ({
   router: { push: vi.fn(), replace: vi.fn(), refresh: vi.fn() },
+  /** The page URL's query (`?tab=`). */
+  params: new URLSearchParams(),
 }));
 vi.mock("next/navigation", () => ({
   usePathname: () => "/features",
   useRouter: () => nav.router,
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => nav.params,
 }));
 
 function TestLink({ href, onClick, ...props }: LinkProps) {
@@ -80,6 +83,37 @@ function featureRow(overrides: Partial<FeatureRow> = {}): FeatureRow {
     createdAt: "2026-11-01T10:00:00.000Z",
     updatedAt: "2026-11-01T10:00:00.000Z",
     ...overrides,
+  };
+}
+
+/** A shard in review with one draft per decision given. */
+function shardWithDrafts(decisions: FeatureShardDraftRow["decision"][]): FeatureShardRow {
+  return {
+    id: "ffffffff-ffff-4fff-8fff-fffffffffff1",
+    status: "review",
+    planVersion: 1,
+    sections: [],
+    drafts: decisions.map((decision, index) => ({
+      key: `E${index + 1}`,
+      title: `Epic E${index + 1}`,
+      description: "## Problem\n\nPeople need it.",
+      covers: [],
+      dependsOn: [],
+      notes: [],
+      decision,
+      edited: false,
+      filed: null,
+      repositoryId: null,
+    })),
+    exempt: [],
+    summary: null,
+    leftovers: [],
+    error: null,
+    rounds: [],
+    maxRounds: 3,
+    repositoryId: null,
+    createdAt: "2026-11-04T10:00:00.000Z",
+    filedAt: null,
   };
 }
 
@@ -239,8 +273,9 @@ function renderView(props: FeaturesViewProps = {}, user: SessionUser = testUser)
   );
 }
 
-/** The feature page with a quick autosave. */
-function renderFeature(user: SessionUser = testUser) {
+/** The feature page with a quick autosave, on a tab (Planning: the documents and attachments). */
+function renderFeature(user: SessionUser = testUser, tab: FeatureTab | null = "planning") {
+  nav.params = new URLSearchParams(tab ? { tab } : {});
   return renderView(
     {
       featureId: FEATURE_ID,
@@ -259,6 +294,8 @@ const puts = () =>
 beforeEach(() => {
   ui.toast.mockReset();
   nav.router.push.mockReset();
+  nav.router.replace.mockReset();
+  nav.params = new URLSearchParams();
   features = [
     featureRow(),
     featureRow({
@@ -511,6 +548,51 @@ describe("a feature's PRFAQ and Plan", () => {
     await userEvent.click(within(pane).getByRole("button", { name: "Restore" }));
     expect(await editor()).toBeTruthy();
     expect(within(pane).queryByText(ARCHIVED_NOTE)).toBeNull();
+  });
+});
+
+describe("the feature page's tabs", () => {
+  const selectedTab = async () =>
+    (await screen.findAllByRole("tab")).find((tab) => tab.getAttribute("aria-selected") === "true")
+      ?.textContent;
+
+  it("opens on Progress once the feature has epics, else on Planning", async () => {
+    renderFeature(testUser, null);
+    await featurePane();
+    expect(await selectedTab()).toBe("Progress");
+    expect(screen.queryByRole("textbox", { name: "PRFAQ" })).toBeNull();
+  });
+
+  it("opens a feature without epics on Planning", async () => {
+    features = [featureRow({ epicCount: 0 })];
+    renderFeature(testUser, null);
+    expect(await editor()).toBeTruthy();
+    expect(await selectedTab()).toBe("Planning");
+  });
+
+  it("puts the chosen tab in the URL, and keeps an edit across tabs", async () => {
+    renderFeature();
+    await userEvent.type(await editor(), " More.");
+    await userEvent.click(screen.getByRole("tab", { name: "Epics" }));
+    expect(nav.router.replace).toHaveBeenCalledWith(`/features/${FEATURE_ID}?tab=epics`, {
+      scroll: false,
+    });
+    expect(screen.queryByRole("textbox", { name: "PRFAQ" })).toBeNull();
+    await userEvent.click(screen.getByRole("tab", { name: "Planning" }));
+    expect((await editor()).value).toContain(" More.");
+  });
+
+  it("counts the drafts waiting for review on the Epics tab", async () => {
+    serve({
+      [`GET /api/ui/features/${FEATURE_ID}/shard`]: () =>
+        jsonResponse({
+          shard: shardWithDrafts(["pending", "pending", "approved"]),
+          featureMapping: "omniralph",
+          parentIssue: null,
+        }),
+    });
+    renderFeature();
+    expect(await screen.findByRole("tab", { name: "Epics, 2" })).toBeTruthy();
   });
 });
 

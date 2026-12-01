@@ -973,9 +973,10 @@ sub-issue. A gateway without it throws `TrackerCapabilityError` from
 
 ### Sharding a feature into epics
 
-On a feature's page, **Shard into epics** (any member) has Om split the feature's latest Plan into epic
-drafts, as a loop (ADR 0013, run kind `shard`, a `feature_shards` row). The Plan's `##` sections,
-but `## Epics` and `## Success metrics`, are the sections an epic can cover; a Plan without any is
+On a feature's page, on the **Epics** tab (its count is the drafts waiting for review), **Shard
+into epics** (any member) has Om split the feature's latest Plan into epic drafts, as a loop
+(ADR 0013, run kind `shard`, a `feature_shards` row). The Plan's `##` sections, but `## Epics`
+and `## Success metrics`, are the sections an epic can cover; a Plan without any is
 refused (400 `no_sections`), and so is an empty one (`no_plan`). Each round:
 
 1. `builtin:shard-plan` (role `shard`, a `feature.shard-plan` job) drafts the epics in the epic
@@ -1019,7 +1020,10 @@ for review; `GET` reads the newest sharding with its rounds.
 
 ### A feature's progress
 
-A feature's page shows **Progress**: one row per epic in filing order with its state in the
+A feature's page has three tabs, each the page's full width: **Progress**, **Planning** (the PRFAQ
+and Plan, with the attachments beside them on a wide page) and **Epics**. `?tab=` names the tab
+shown; without it the page opens on Planning until the feature has epics, then on Progress.
+**Progress** shows one row per epic in filing order with its state in the
 tracker, its stories done of all, its latest run (linking to it) and that run's PRs/MRs, and a
 roll-up of epics done of all and stories done of all; the Features list shows each feature's
 roll-up. `GET /api/ui/features/{id}/progress` (members) reads every epic from the tracker (four at
