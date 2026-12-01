@@ -521,8 +521,14 @@
   font-size: 13px;
 }
 
-.or-shard-review__default select {
-  max-width: 320px;
+.or-shard-review__default label {
+  white-space: nowrap;
+}
+
+/* Sized on the Select's wrapper, which holds its chevron, not on the <select> inside. */
+.or-shard-review__default .or-select {
+  width: 320px;
+  max-width: 100%;
 }
 
 .or-shard-review__split {
@@ -675,8 +681,9 @@
   margin: 0;
 }
 
-.or-shard-detail__props select {
-  max-width: 320px;
+.or-shard-detail__props .or-select {
+  width: 320px;
+  max-width: 100%;
 }
 
 .or-shard-detail__muted {
