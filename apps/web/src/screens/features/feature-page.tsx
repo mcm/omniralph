@@ -51,10 +51,12 @@ function useFeatureTab(feature: FeatureRow): [FeatureTab, (tab: FeatureTab) => v
     setSelected(tab);
     // Not a navigation: `/features` (the first feature beside the list) and `/features/{id}`
     // are separate routes, and moving between them would remount the page and drop unsaved
-    // edits. Next keeps `useSearchParams` in step with `replaceState`.
+    // edits. Next keeps `useSearchParams` in step with `replaceState`, but only for state it
+    // doesn't take for its own (`__NA`, which the current entry's state carries): pass null
+    // and Next copies its state onto the entry itself.
     const url = new URL(window.location.href);
     url.searchParams.set("tab", tab);
-    window.history.replaceState(window.history.state, "", url);
+    window.history.replaceState(null, "", url);
   };
   return [selected, select];
 }

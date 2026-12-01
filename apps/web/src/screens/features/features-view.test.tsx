@@ -588,9 +588,14 @@ describe("the feature page's tabs", () => {
   it("puts the chosen tab in the URL, and keeps an edit across tabs", async () => {
     renderFeature();
     await userEvent.type(await editor(), " More.");
+    const replaceState = vi.spyOn(window.history, "replaceState");
     await userEvent.click(screen.getByRole("tab", { name: "Epics" }));
     // The query only: no navigation, which would remount the page.
     expect(new URLSearchParams(window.location.search).get("tab")).toBe("epics");
+    // Null state: Next passes its own state (`__NA`) straight through without updating
+    // `useSearchParams`, so the current entry's state can't be reused.
+    expect(replaceState.mock.calls.at(-1)?.[0]).toBeNull();
+    replaceState.mockRestore();
     expect(nav.router.replace).not.toHaveBeenCalled();
     expect(nav.router.push).not.toHaveBeenCalled();
     expect(screen.queryByRole("textbox", { name: "PRFAQ" })).toBeNull();
