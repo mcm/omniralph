@@ -2,20 +2,14 @@
 
 import { Button, EmptyState, MetaBadge, StatusText, TabPanel, Tabs } from "@omniralph/ui";
 import { IconArchive, IconArchiveOff, IconPencil } from "@tabler/icons-react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { ApiError } from "@/lib/api/client";
 import type { FeatureRow } from "@/lib/api/features";
 import { AttachmentsPanel } from "./attachments-panel";
 import { DocumentEditor } from "./document-editor";
 import { FeatureEpicsPanel } from "./epic-progress";
-import {
-  epicCount,
-  FEATURE_DOCUMENTS,
-  FEATURE_STATUS,
-  FEATURES_PATH,
-  featureHref,
-} from "./feature-status";
+import { epicCount, FEATURE_DOCUMENTS, FEATURE_STATUS, FEATURES_PATH } from "./feature-status";
 import { useArchiveFeature } from "./mutations";
 import { useFeature, useFeatureShard } from "./queries";
 import { RENAME_FEATURE, RenameFeatureSheet } from "./rename-feature-sheet";
@@ -37,23 +31,16 @@ export type FeatureTab = (typeof FEATURE_TABS)[number]["value"];
 const isFeatureTab = (value: string | null): value is FeatureTab =>
   FEATURE_TABS.some((tab) => tab.value === value);
 
-/** A feature's URL on a tab: `/features/{id}?tab=`. */
-export const featureTabHref = (featureId: string, tab: FeatureTab) =>
-  `${featureHref(featureId)}?tab=${tab}`;
-
 /**
- * The tab shown: the URL's `?tab=`, else Planning while the feature has no epics yet and
- * Progress once it has. A tab chosen here replaces the URL, so a reload keeps it; the URL
- * changing (back, a link) wins over the tab last chosen.
+ * The tab shown: the URL's `?tab=`, else Planning if the feature had no epics when the page
+ * opened and Progress if it had (decided once: epics filed meanwhile don't move the page). A
+ * tab chosen here sets `?tab=` on the current URL, so a reload keeps it; the URL changing
+ * (back, a link) wins over the tab last chosen.
  */
 function useFeatureTab(feature: FeatureRow): [FeatureTab, (tab: FeatureTab) => void] {
-  const router = useRouter();
   const param = useSearchParams().get("tab");
-  const fromUrl: FeatureTab = isFeatureTab(param)
-    ? param
-    : feature.epicCount > 0
-      ? "progress"
-      : "planning";
+  const [opening] = useState<FeatureTab>(() => (feature.epicCount > 0 ? "progress" : "planning"));
+  const fromUrl: FeatureTab = isFeatureTab(param) ? param : opening;
   const [selected, setSelected] = useState(fromUrl);
   const [seenUrl, setSeenUrl] = useState(fromUrl);
   if (seenUrl !== fromUrl) {
@@ -62,7 +49,12 @@ function useFeatureTab(feature: FeatureRow): [FeatureTab, (tab: FeatureTab) => v
   }
   const select = (tab: FeatureTab) => {
     setSelected(tab);
-    router.replace(featureTabHref(feature.id, tab), { scroll: false });
+    // Not a navigation: `/features` (the first feature beside the list) and `/features/{id}`
+    // are separate routes, and moving between them would remount the page and drop unsaved
+    // edits. Next keeps `useSearchParams` in step with `replaceState`.
+    const url = new URL(window.location.href);
+    url.searchParams.set("tab", tab);
+    window.history.replaceState(window.history.state, "", url);
   };
   return [selected, select];
 }

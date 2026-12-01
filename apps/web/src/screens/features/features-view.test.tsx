@@ -262,15 +262,18 @@ function serve(
 
 function renderView(props: FeaturesViewProps = {}, user: SessionUser = testUser) {
   const client = createTestQueryClient();
-  return render(
-    <CurrentUserProvider user={user}>
-      <QueryClientProvider client={client}>
-        <UiProvider linkComponent={TestLink}>
-          <FeaturesView {...props} />
-        </UiProvider>
-      </QueryClientProvider>
-    </CurrentUserProvider>,
-  );
+  return {
+    client,
+    ...render(
+      <CurrentUserProvider user={user}>
+        <QueryClientProvider client={client}>
+          <UiProvider linkComponent={TestLink}>
+            <FeaturesView {...props} />
+          </UiProvider>
+        </QueryClientProvider>
+      </CurrentUserProvider>,
+    ),
+  };
 }
 
 /** The feature page with a quick autosave, on a tab (Planning: the documents and attachments). */
@@ -296,6 +299,7 @@ beforeEach(() => {
   nav.router.push.mockReset();
   nav.router.replace.mockReset();
   nav.params = new URLSearchParams();
+  window.history.replaceState(null, "", "/features");
   features = [
     featureRow(),
     featureRow({
@@ -563,6 +567,17 @@ describe("the feature page's tabs", () => {
     expect(screen.queryByRole("textbox", { name: "PRFAQ" })).toBeNull();
   });
 
+  it("keeps the opening tab when epics are filed meanwhile", async () => {
+    features = [featureRow({ epicCount: 0 })];
+    const { client } = renderFeature(testUser, null);
+    expect(await selectedTab()).toBe("Planning");
+    // Another member files the epics: the live feature refetches with them.
+    features = [featureRow({ epicCount: 2 })];
+    await client.refetchQueries();
+    expect((await screen.findAllByText("2 epics")).length).toBeGreaterThan(0);
+    expect(await selectedTab()).toBe("Planning");
+  });
+
   it("opens a feature without epics on Planning", async () => {
     features = [featureRow({ epicCount: 0 })];
     renderFeature(testUser, null);
@@ -574,9 +589,10 @@ describe("the feature page's tabs", () => {
     renderFeature();
     await userEvent.type(await editor(), " More.");
     await userEvent.click(screen.getByRole("tab", { name: "Epics" }));
-    expect(nav.router.replace).toHaveBeenCalledWith(`/features/${FEATURE_ID}?tab=epics`, {
-      scroll: false,
-    });
+    // The query only: no navigation, which would remount the page.
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("epics");
+    expect(nav.router.replace).not.toHaveBeenCalled();
+    expect(nav.router.push).not.toHaveBeenCalled();
     expect(screen.queryByRole("textbox", { name: "PRFAQ" })).toBeNull();
     await userEvent.click(screen.getByRole("tab", { name: "Planning" }));
     expect((await editor()).value).toContain(" More.");
