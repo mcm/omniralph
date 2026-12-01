@@ -401,22 +401,18 @@
 
 .or-feature-shard__heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px 12px;
 }
 
-.or-feature-shard__rounds,
-.or-feature-shard__drafts {
+.or-feature-shard__rounds {
   display: flex;
   flex-direction: column;
   gap: 8px;
   margin: 0;
   padding: 0;
   list-style: none;
-}
-
-.or-feature-shard__drafts {
-  gap: 12px;
 }
 
 .or-feature-shard__round {
@@ -445,122 +441,418 @@
   line-height: 1.5;
 }
 
-.or-feature-shard__file {
+/* How the drafts came about: one line beside the heading that opens to the rounds. */
+.or-feature-shard__process {
+  position: relative;
+  font-size: 13px;
+}
+
+.or-feature-shard__process summary {
+  color: var(--or-sec);
+  cursor: pointer;
+}
+
+.or-feature-shard__process summary.or-feature-shard__process--good {
+  color: var(--or-good);
+}
+
+.or-feature-shard__process-body {
+  position: absolute;
+  z-index: 2;
+  top: calc(100% + 6px);
+  left: 0;
+  width: min(440px, 80vw);
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding-top: 12px;
-  border-top: 1px solid var(--or-line);
+  padding: 12px;
+  border: 1px solid var(--or-border);
+  border-radius: var(--or-radius);
+  background: var(--or-surf);
+  color: var(--or-sec);
+  box-shadow: 0 4px 12px var(--or-halo);
 }
 
-/* One drafted epic beside the Plan sections it covers. */
-.or-shard-draft {
-  display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-  gap: 16px;
-  padding: 12px;
+/* The drafts as a queue: the filter, the list beside the selected draft, the filing bar. */
+.or-shard-review {
+  container: or-shard-review / inline-size;
   border: 1px solid var(--or-line);
   border-radius: var(--or-radius);
   background: var(--or-surf);
 }
 
-.or-shard-draft--removed {
-  opacity: 0.6;
-}
-
-@media (max-width: 768px) {
-  .or-shard-draft {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-.or-shard-draft__main {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.or-shard-draft__head {
+.or-shard-review__bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--or-line);
+  background: var(--or-raised);
+  border-radius: var(--or-radius) var(--or-radius) 0 0;
 }
 
-.or-shard-draft__title {
+.or-shard-review__default {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--or-sec);
+  font-size: 13px;
+}
+
+.or-shard-review__default select {
+  max-width: 320px;
+}
+
+.or-shard-review__split {
+  display: grid;
+  grid-template-columns: minmax(240px, 320px) minmax(0, 1fr);
+}
+
+.or-shard-review__list {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  max-height: 100vh;
+  margin: 0;
+  padding: 6px;
+  overflow: auto;
+  border-right: 1px solid var(--or-line);
+  list-style: none;
+}
+
+.or-shard-review__empty {
+  padding: 8px 10px;
+}
+
+.or-shard-row {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: center;
+  gap: 2px 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--or-radius-sm);
+  background: none;
+  color: var(--or-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.or-shard-row:hover {
+  background: var(--or-hover);
+}
+
+.or-shard-row:focus-visible {
+  outline: 2px solid var(--or-acc);
+  outline-offset: -2px;
+}
+
+.or-shard-row[aria-current="true"] {
+  background: var(--or-sel);
+}
+
+.or-shard-row__key {
+  color: var(--or-ter);
+  font-family: var(--or-font-mono);
+  font-size: 12px;
+}
+
+.or-shard-row__title {
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.or-shard-row--removed .or-shard-row__title {
+  color: var(--or-ter);
+  text-decoration: line-through;
+}
+
+.or-shard-row__repo {
+  grid-column: 2 / 4;
+  overflow: hidden;
+  color: var(--or-ter);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.or-shard-row__repo:empty {
+  display: none;
+}
+
+.or-shard-row__repo--differs {
+  color: var(--or-warn);
+}
+
+/* The selected draft. */
+.or-shard-detail {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.or-shard-detail__head {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 20px 12px;
+  border-bottom: 1px solid var(--or-line);
+}
+
+.or-shard-detail__title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.or-shard-detail__title {
   margin: 0;
   color: var(--or-text);
-  font-size: 14px;
+  font-size: 18px;
   font-weight: 600;
-  line-height: 1.4;
+  line-height: 1.3;
   overflow-wrap: anywhere;
 }
 
-.or-shard-draft__filed {
+.or-shard-detail__filed {
   color: var(--or-acc);
   font-size: 13px;
 }
 
-.or-shard-draft__description {
-  max-height: 320px;
-  overflow: auto;
-  font-size: 13px;
-}
-
-.or-shard-draft__editor {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.or-shard-draft__label {
-  color: var(--or-ter);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.or-shard-draft__notes ul {
-  margin: 4px 0 0;
-  padding-left: 20px;
-  color: var(--or-sec);
-  font-size: 13px;
-  line-height: 1.5;
-}
-
-.or-shard-draft__actions {
+.or-shard-detail__actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
 }
 
-.or-shard-draft__covers {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 6px;
-  padding-left: 16px;
-  border-left: 1px solid var(--or-line);
-}
-
-@media (max-width: 768px) {
-  .or-shard-draft__covers {
-    padding: 12px 0 0;
-    border-top: 1px solid var(--or-line);
-    border-left: 0;
-  }
-}
-
-.or-shard-draft__section summary {
-  color: var(--or-text);
+.or-shard-detail__props {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 16px;
+  margin: 0;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--or-line);
   font-size: 13px;
+}
+
+.or-shard-detail__props dt {
+  color: var(--or-ter);
+}
+
+.or-shard-detail__props dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 0;
+}
+
+.or-shard-detail__props select {
+  max-width: 320px;
+}
+
+.or-shard-detail__muted {
+  color: var(--or-ter);
+}
+
+.or-shard-detail__differs {
+  color: var(--or-warn);
+}
+
+.or-shard-chip {
+  padding: 2px 10px;
+  border: 1px solid var(--or-border);
+  border-radius: 999px;
+  background: var(--or-raised);
+  color: var(--or-text);
+  font: inherit;
+  font-size: 12px;
   cursor: pointer;
 }
 
-.or-shard-draft__section .or-markdown {
-  margin-top: 4px;
+.or-shard-chip:hover,
+.or-shard-chip[aria-expanded="true"] {
+  border-color: var(--or-acc);
+}
+
+.or-shard-chip:focus-visible {
+  outline: 2px solid var(--or-acc);
+  outline-offset: 1px;
+}
+
+.or-shard-detail__section {
+  margin: 12px 20px 0;
+  padding: 10px 14px;
+  border: 1px solid var(--or-line);
+  border-radius: var(--or-radius);
+  background: var(--or-raised);
   color: var(--or-sec);
-  font-size: 12px;
+  font-size: 13px;
+}
+
+.or-shard-detail__notes {
+  display: flex;
+  gap: 10px;
+  margin: 12px 20px 0;
+  padding: 10px 12px;
+  border-radius: var(--or-radius);
+  background: var(--or-run-glow);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.or-shard-detail__notes-label {
+  color: var(--or-good);
+  font-weight: 600;
+}
+
+.or-shard-detail__notes ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.or-shard-detail__description,
+.or-shard-detail__editor {
+  max-width: 76ch;
+  padding: 4px 20px 24px;
+}
+
+.or-shard-detail__editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+}
+
+/* The filing bar: decided so far, epics per repo, and Review and file. */
+.or-shard-review__foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-top: 1px solid var(--or-line);
+  border-radius: 0 0 var(--or-radius) var(--or-radius);
+  background: var(--or-surf);
+}
+
+.or-shard-review__foot-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 20px;
+}
+
+.or-shard-review__progress {
+  display: flex;
+  flex: 1 1 200px;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.or-shard-review__track {
+  display: flex;
+  height: 6px;
+  overflow: hidden;
+  border-radius: var(--or-radius-sm);
+  background: var(--or-hover);
+}
+
+.or-shard-review__fill--good {
+  background: var(--or-good);
+}
+
+.or-shard-review__fill--removed {
+  background: var(--or-done);
+}
+
+.or-shard-review__count,
+.or-shard-review__repos {
+  color: var(--or-sec);
+  font-size: 13px;
+}
+
+.or-shard-review__count strong,
+.or-shard-review__repos strong {
+  color: var(--or-text);
+}
+
+.or-shard-review__next {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--or-acc);
+  font: inherit;
+  cursor: pointer;
+}
+
+.or-shard-review__repos {
+  display: flex;
+  flex: 2 1 240px;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* The filing sheet: the approved drafts grouped by repo. */
+.or-shard-file {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.or-shard-file__group {
+  border: 1px solid var(--or-line);
+  border-radius: var(--or-radius);
+}
+
+.or-shard-file__head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--or-line);
+  background: var(--or-raised);
+  color: var(--or-ter);
+  font-size: 13px;
+}
+
+.or-shard-file__head strong {
+  color: var(--or-text);
+}
+
+.or-shard-file__group ul {
+  margin: 0;
+  padding: 6px 12px;
+  list-style: none;
+  font-size: 13px;
+  line-height: 1.8;
+}
+
+@container or-shard-review (max-width: 720px) {
+  .or-shard-review__split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .or-shard-review__list {
+    position: static;
+    max-height: 240px;
+    border-right: 0;
+    border-bottom: 1px solid var(--or-line);
+  }
 }
 
 /* A feature's progress: the roll-up, then one row per epic with its state, run and PRs. */

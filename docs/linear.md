@@ -992,11 +992,14 @@ The round passes only when both pass; otherwise everything they found is the nex
 revision, with the previous draft. After the cap (3 rounds) or a pass, the last usable round's
 drafts wait for review (`review`), each with the verifier's notes, and what still failed is listed
 on the page ("Still open after the last round"). Any member of the organization edits a draft's
-title and description, remove it or approve it (`PATCH /api/ui/features/{id}/shard/drafts/{key}`),
-and once every draft is decided, **File N epics** (`POST /api/ui/features/{id}/shard/file`,
-`{ drafts: [{ key, repositoryId }] }`) files each approved draft in the team, project and labels
-of its own repo's work item match, so a feature's epics can go to different repos. Each approved
-draft picks its repo on its card (**File in**), or all at once with **File all in**. An approved
+title and description, remove it or approve it (`PATCH /api/ui/features/{id}/shard/drafts/{key}`).
+The page reviews the drafts as a queue: the list of drafts beside the selected one, where
+**Approve and next** moves on to the next draft to review. Once every draft is decided, **Review
+and file** shows the approved drafts grouped by repo, and **File N epics**
+(`POST /api/ui/features/{id}/shard/file`, `{ drafts: [{ key, repositoryId }] }`) files each
+approved draft in the team, project and labels of its own repo's work item match, so a feature's
+epics can go to different repos. Each draft not removed or filed shows its repo (**File in**)
+whatever its decision, and **Default repo** sets every draft's repo at once. An approved
 draft not filed yet needs a repo, from the request or recorded by an earlier try; every repo is
 checked before anything is filed. The sharding records the first approved draft's repo:
 
