@@ -33,6 +33,7 @@ import {
   NO_SHARD,
   NOT_DEFAULT_NOTE,
   REVIEW_ACTION,
+  FINISH_ACTION,
   SHARD_ACTION,
   TARGETS_FAILED,
   ShardPanel,
@@ -353,6 +354,13 @@ describe("the feature's epics", () => {
     await userEvent.selectOptions(fallback, OTHER_REPO_ID);
     await userEvent.click(row("E1"));
     expect((await repoSelect("E1")).value).toBe(OTHER_REPO_ID);
+    // A new default also replaces a draft's recorded repo (E2's acme/api).
+    await userEvent.selectOptions(fallback, REPO_ID);
+    await userEvent.click(row("E2"));
+    expect((await repoSelect("E2")).value).toBe(REPO_ID);
+    await userEvent.selectOptions(fallback, OTHER_REPO_ID);
+    expect((await repoSelect("E2")).value).toBe(OTHER_REPO_ID);
+    await userEvent.click(row("E1"));
     await userEvent.selectOptions(await repoSelect("E1"), REPO_ID);
     expect(within(await detail("E1")).getByText(NOT_DEFAULT_NOTE)).toBeTruthy();
 
@@ -391,6 +399,36 @@ describe("the feature's epics", () => {
       ],
     });
     expect(ui.toast).toHaveBeenCalledWith("Filed 2 epics. Om is triaging them into tasks.");
+  });
+
+  it("keeps showing the first draft after it is decided", async () => {
+    renderPanel();
+    await userEvent.click(within(await detail("E1")).getByRole("button", { name: "Remove" }));
+    expect(await within(await detail("E1")).findByRole("button", { name: "Restore" })).toBeTruthy();
+  });
+
+  it("finishes a filing that stopped after every approved epic was filed", async () => {
+    current = {
+      ...current,
+      shard: shardRow({
+        error: "Linear didn't take every epic (Linear is down).",
+        drafts: [
+          draftRow("E1", {
+            decision: "approved",
+            repositoryId: REPO_ID,
+            filed: { identifier: "ENG-1", url: "https://linear.app/x" },
+          }),
+          draftRow("E2", { decision: "removed" }),
+        ],
+      }),
+    };
+    renderPanel();
+    const finish = await screen.findByRole("button", { name: FINISH_ACTION });
+    expect(enabled(finish)).toBe(true);
+    await userEvent.click(finish);
+    const sheet = await screen.findByRole("dialog", { name: FINISH_ACTION });
+    await userEvent.click(within(sheet).getByRole("button", { name: FINISH_ACTION }));
+    await waitFor(() => expect(filed()).toEqual({ drafts: [] }));
   });
 
   it("keeps a draft's unsaved edit while another draft is shown", async () => {
