@@ -475,9 +475,10 @@ function ReviewQueue({
                     <StatusDot
                       tone={draft.filed ? "good" : decision.tone}
                       label={draft.filed ? "Filed" : decision.label}
-                    />
-                    <span className="or-shard-row__key">{draft.key}</span>
-                    <span className="or-shard-row__title">{draft.title}</span>
+                    />{" "}
+                    {/* The spaces keep the row's accessible name readable; the grid ignores them. */}
+                    <span className="or-shard-row__key">{draft.key}</span>{" "}
+                    <span className="or-shard-row__title">{draft.title}</span>{" "}
                     <span
                       className={[
                         "or-shard-row__repo",
