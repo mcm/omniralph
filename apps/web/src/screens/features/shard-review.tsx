@@ -7,7 +7,10 @@ import {
   Field,
   Markdown,
   MetaBadge,
+  SegmentedControl,
   Select,
+  Sheet,
+  StatusDot,
   StatusText,
   TextInput,
   Textarea,
@@ -39,9 +42,12 @@ export const NO_SHARD = "No epics drafted yet";
 export const SHARD_LOAD_FAILED = "Couldn't load the epic drafts";
 export const DISCARDED_NOTE = "The last drafts were discarded.";
 export const LEFTOVERS_TITLE = "Still open after the last round";
-export const FILE_ACTION = (count: number) => `File ${count} ${count === 1 ? "epic" : "epics"}`;
+const epics = (count: number) => `${count} ${count === 1 ? "epic" : "epics"}`;
+export const REVIEW_ACTION = (count: number) => `Review and file ${epics(count)}`;
+export const FILE_ACTION = (count: number) => `File ${epics(count)}`;
 export const UNDECIDED_HINT = (count: number) =>
-  `Approve or remove every draft before filing (${count} left).`;
+  `Approve or remove every draft first (${count} left).`;
+export const NOTHING_APPROVED_HINT = "Approve at least one draft to file.";
 export const NO_TARGETS =
   "No repo picks up work items yet. Set a work item match on a repo with Coding on to file the epics.";
 export const MAPPING_PARENT_ISSUE =
@@ -49,9 +55,13 @@ export const MAPPING_PARENT_ISSUE =
 export const MAPPING_OMNIRALPH =
   "Each epic is linked to this feature in Omniralph; the tracker shows them as separate epics.";
 export const TRIAGE_NOTE = "Om then triages each filed epic into its tasks.";
+export const TARGETS_LOADING = "Loading the repos to file in.";
+export const TARGETS_FAILED = "Couldn't load the repos to file in. Reload the page to try again.";
 export const FILE_IN_LABEL = "File in";
-export const FILE_ALL_IN_LABEL = "File all in";
-export const MIXED_REPOS = "Different repos";
+export const DEFAULT_REPO_LABEL = "Default repo";
+export const NOT_DEFAULT_NOTE = "Not the default repo";
+export const APPROVE = "Approve";
+export const APPROVE_AND_NEXT = "Approve and next";
 
 const STATUS: Record<FeatureShardStatusValue, { label: string; tone: StatusTone }> = {
   drafting: { label: "Drafting", tone: "run" },
@@ -68,6 +78,8 @@ const DECISION: Record<FeatureShardDraftRow["decision"], { label: string; tone: 
   removed: { label: "Removed", tone: "neutral" },
 };
 
+type Filter = "all" | FeatureShardDraftRow["decision"];
+
 type WorkItemTarget = NonNullable<ReturnType<typeof useWorkItemTargets>["data"]>["targets"][number];
 
 /** Where a repo files: "Team ENG, project Portal." */
@@ -77,22 +89,29 @@ function targetDescription(target: WorkItemTarget | undefined): string | undefin
     : undefined;
 }
 
-/** The repos the drafts can be filed in, and the one chosen for each draft. */
+/** The repos the drafts can be filed in, the default and the one each draft is filed in. */
 interface DraftRepos {
   options: WorkItemTarget[];
   /** The targets are loaded. */
   ready: boolean;
-  /** The repo a draft is filed in when nothing else says: the sharding's, the feature's or the first. */
-  preferred: string;
-  /** The repo a draft is filed in: its choice, else its recorded repo, else `preferred`. */
+  /** The targets failed to load. */
+  failed: boolean;
+  /** The repo every draft is filed in unless it chose another. */
+  fallback: string;
+  setFallback: (repositoryId: string) => void;
+  /** The repo a draft is filed in: its choice, else its recorded repo, else `fallback`. */
   of: (draft: FeatureShardDraftRow) => string;
   choose: (key: string, repositoryId: string) => void;
+  target: (repositoryId: string) => WorkItemTarget | undefined;
 }
 
 /** "Round 2 of 3", or "Round 2" without a cap. */
 function roundLabel(number: number, max: number | null): string {
   return max ? `Round ${number} of ${max}` : `Round ${number}`;
 }
+
+/** A draft that filing would send: approved and not filed yet. */
+const toFile = (draft: FeatureShardDraftRow) => draft.decision === "approved" && !draft.filed;
 
 export interface ShardPanelProps {
   feature: FeatureRow;
@@ -102,9 +121,10 @@ export interface ShardPanelProps {
 
 /**
  * A feature's epics from its Plan: Shard into epics starts Om's loop (drafts, checked each
- * round until they pass or the cap); its rounds show while it drafts; then each draft shows
- * beside the Plan sections it covers, with the verifier's notes, and an editor edits, removes
- * or approves it before filing the approved ones in a repo's team. Members read. A live query.
+ * round until they pass or the cap); its rounds show while it drafts; then the drafts are
+ * reviewed as a queue: a list of every draft beside the selected one, which an editor edits,
+ * removes or approves and points at a repo, and a bar that counts what's left and files the
+ * approved drafts, each in its repo's team. Members read. A live query.
  */
 export function ShardPanel({ feature, editable }: ShardPanelProps) {
   const headingId = useId();
@@ -153,10 +173,13 @@ export function ShardPanel({ feature, editable }: ShardPanelProps) {
           {shard ? (
             <StatusText tone={STATUS[shard.status].tone}>{STATUS[shard.status].label}</StatusText>
           ) : null}
+          {shard && shard.drafts.length > 0 ? <ProcessSummary shard={shard} /> : null}
         </div>
         {actions}
       </div>
-      <p className="or-feature__hint">{SHARD_HINT}</p>
+      {!shard || shard.drafts.length === 0 ? (
+        <p className="or-feature__hint">{SHARD_HINT}</p>
+      ) : null}
 
       {query.isError && !view ? (
         <EmptyState
@@ -191,6 +214,82 @@ export function ShardPanel({ feature, editable }: ShardPanelProps) {
   );
 }
 
+/** The loop's rounds, each with its outcome and summary. */
+function Rounds({ shard }: { shard: FeatureShardRow }) {
+  return (
+    <ol className="or-feature-shard__rounds" aria-label="Rounds">
+      {shard.rounds.map((round) => (
+        <li key={round.number} className="or-feature-shard__round">
+          <StatusText
+            tone={
+              round.passed === true
+                ? "good"
+                : round.passed === false || round.status === "failed"
+                  ? "fail"
+                  : "run"
+            }
+          >
+            {roundLabel(round.number, shard.maxRounds)}
+            {round.passed === true
+              ? ": passed"
+              : round.passed === false
+                ? ": sent back"
+                : round.status === "verifying"
+                  ? ": checking"
+                  : round.status === "working"
+                    ? ": drafting"
+                    : ""}
+          </StatusText>
+          {round.summary ? (
+            <span className="or-feature-shard__round-summary">{round.summary}</span>
+          ) : null}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+/**
+ * How the drafts came about, in one line beside the heading ("Verified in round 2 of 3 · 1
+ * section needs no epic") that opens to the rounds, Om's summary and the exempt sections.
+ */
+function ProcessSummary({ shard }: { shard: FeatureShardRow }) {
+  const last = shard.rounds.at(-1);
+  const verdict = !last
+    ? "How Om drafted these"
+    : last.passed
+      ? `Verified in ${roundLabel(last.number, shard.maxRounds).toLowerCase()}`
+      : `Stopped after ${roundLabel(last.number, shard.maxRounds).toLowerCase()}`;
+  const exempt = shard.exempt.length;
+  const line =
+    exempt > 0
+      ? `${verdict} · ${exempt} ${exempt === 1 ? "section needs" : "sections need"} no epic`
+      : verdict;
+  return (
+    <details className="or-feature-shard__process">
+      <summary className={last?.passed ? "or-feature-shard__process--good" : undefined}>
+        {line}
+      </summary>
+      <div className="or-feature-shard__process-body">
+        {shard.rounds.length > 0 ? <Rounds shard={shard} /> : null}
+        {shard.summary ? <p className="or-feature-shard__summary">{shard.summary}</p> : null}
+        {exempt > 0 ? (
+          <div>
+            <strong>Sections no epic needs</strong>
+            <ul className="or-feature-shard__leftovers">
+              {shard.exempt.map((item) => (
+                <li key={item.section}>
+                  {item.section}: {item.reason}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+      </div>
+    </details>
+  );
+}
+
 function ShardBody({
   feature,
   view,
@@ -208,18 +307,35 @@ function ShardBody({
   const options = (targets.data?.targets ?? []).filter(
     (target) => target.organization.id === organization.id,
   );
+  const [fallbackChoice, setFallbackChoice] = useState<string | null>(null);
   const [chosen, setChosen] = useState<Record<string, string>>({});
   const known = (id: string | null | undefined): id is string =>
     Boolean(id) && options.some((target) => target.repository.id === id);
-  const preferred =
-    [shard.repositoryId, feature.repository?.id].find(known) ?? options[0]?.repository.id ?? "";
+  const fallback =
+    [fallbackChoice, shard.repositoryId, feature.repository?.id].find(known) ??
+    options[0]?.repository.id ??
+    "";
   const repos: DraftRepos = {
     options,
     ready: targets.isSuccess,
-    preferred,
-    of: (draft) => [chosen[draft.key], draft.repositoryId].find(known) ?? preferred,
+    failed: targets.isError,
+    fallback,
+    // A new default applies to every draft not filed yet; each can still choose its own after.
+    setFallback: (repositoryId) => {
+      setFallbackChoice(repositoryId);
+      setChosen(
+        Object.fromEntries(
+          shard.drafts.flatMap((draft) =>
+            draft.filed ? [] : [[draft.key, repositoryId] as const],
+          ),
+        ),
+      );
+    },
+    of: (draft) => [chosen[draft.key], draft.repositoryId].find(known) ?? fallback,
     choose: (key, repositoryId) => setChosen((before) => ({ ...before, [key]: repositoryId })),
+    target: (repositoryId) => options.find((option) => option.repository.id === repositoryId),
   };
+
   return (
     <>
       {shard.status === "canceled" ? <p className="or-feature__note">{DISCARDED_NOTE}</p> : null}
@@ -229,39 +345,7 @@ function ShardBody({
         </p>
       ) : null}
 
-      {shard.rounds.length > 0 ? (
-        <ol className="or-feature-shard__rounds" aria-label="Rounds">
-          {shard.rounds.map((round) => (
-            <li key={round.number} className="or-feature-shard__round">
-              <StatusText
-                tone={
-                  round.passed === true
-                    ? "good"
-                    : round.passed === false
-                      ? "fail"
-                      : round.status === "failed"
-                        ? "fail"
-                        : "run"
-                }
-              >
-                {roundLabel(round.number, shard.maxRounds)}
-                {round.passed === true
-                  ? ": passed"
-                  : round.passed === false
-                    ? ": sent back"
-                    : round.status === "verifying"
-                      ? ": checking"
-                      : round.status === "working"
-                        ? ": drafting"
-                        : ""}
-              </StatusText>
-              {round.summary ? (
-                <span className="or-feature-shard__round-summary">{round.summary}</span>
-              ) : null}
-            </li>
-          ))}
-        </ol>
-      ) : null}
+      {shard.drafts.length === 0 && shard.rounds.length > 0 ? <Rounds shard={shard} /> : null}
 
       {shard.leftovers.length > 0 ? (
         <div className="or-feature__error" role="note" aria-label={LEFTOVERS_TITLE}>
@@ -275,52 +359,12 @@ function ShardBody({
       ) : null}
 
       {shard.drafts.length > 0 ? (
-        <>
-          {shard.summary ? <p className="or-feature-shard__summary">{shard.summary}</p> : null}
-          <ol className="or-feature-shard__drafts" aria-label="Drafted epics">
-            {shard.drafts.map((draft) => (
-              <li key={draft.key}>
-                <DraftCard
-                  featureId={feature.id}
-                  draft={draft}
-                  drafts={shard.drafts}
-                  sections={shard.sections}
-                  reviewing={reviewing}
-                  repos={repos}
-                />
-              </li>
-            ))}
-          </ol>
-          {shard.exempt.length > 0 ? (
-            <div className="or-feature__note">
-              <strong>Sections no epic needs</strong>
-              <ul className="or-feature-shard__leftovers">
-                {shard.exempt.map((exempt) => (
-                  <li key={exempt.section}>
-                    {exempt.section}: {exempt.reason}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-        </>
-      ) : null}
-
-      {reviewing ? (
-        <FileBar
+        <ReviewQueue
           feature={feature}
           view={view}
           shard={shard}
+          reviewing={reviewing}
           repos={repos}
-          chooseAll={(repositoryId) =>
-            setChosen(
-              Object.fromEntries(
-                shard.drafts.flatMap((draft) =>
-                  draft.filed ? [] : [[draft.key, repositoryId] as const],
-                ),
-              ),
-            )
-          }
         />
       ) : null}
       {shard.status === "filed" ? <p className="or-feature__hint">{TRIAGE_NOTE}</p> : null}
@@ -328,19 +372,210 @@ function ShardBody({
   );
 }
 
-/** A Plan section's body, or a note when the Plan no longer has it. */
+/**
+ * The drafts as a queue: a filter (All, To review, Approved, Removed), the default repo, the
+ * list of drafts beside the selected one, and while reviewing the bar that files them. The
+ * first draft waiting for review is selected to start; approving one moves to the next.
+ */
+function ReviewQueue({
+  feature,
+  view,
+  shard,
+  reviewing,
+  repos,
+}: {
+  feature: FeatureRow;
+  view: FeatureShardView;
+  shard: FeatureShardRow;
+  reviewing: boolean;
+  repos: DraftRepos;
+}) {
+  const defaultRepoId = useId();
+  const [filter, setFilter] = useState<Filter>("all");
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  // Unsaved edits per draft, kept while another draft is shown.
+  const [edits, setEdits] = useState<Record<string, DraftEdit>>({});
+  const drafts = shard.drafts;
+  const count = (decision: Filter) =>
+    decision === "all" ? drafts.length : drafts.filter((d) => d.decision === decision).length;
+  const shown = drafts.filter((draft) => filter === "all" || draft.decision === filter);
+  const selected =
+    shown.find((draft) => draft.key === selectedKey) ??
+    shown.find((draft) => draft.decision === "pending") ??
+    shown[0] ??
+    null;
+  // The next draft waiting for review after `key`, wrapping; null when none other waits.
+  const nextPending = (key: string) => {
+    const index = drafts.findIndex((draft) => draft.key === key);
+    const order = [...drafts.slice(index + 1), ...drafts.slice(0, index)];
+    return order.find((draft) => draft.decision === "pending") ?? null;
+  };
+  const choosingRepos = reviewing && repos.options.length > 0;
+  const differs = (draft: FeatureShardDraftRow) =>
+    choosingRepos &&
+    !draft.filed &&
+    draft.decision !== "removed" &&
+    repos.of(draft) !== repos.fallback;
+
+  return (
+    <div className="or-shard-review">
+      <div className="or-shard-review__bar">
+        <SegmentedControl<Filter>
+          aria-label="Show drafts"
+          size="sm"
+          value={filter}
+          onValueChange={setFilter}
+          options={[
+            { value: "all", label: `All ${count("all")}` },
+            { value: "pending", label: `To review ${count("pending")}` },
+            { value: "approved", label: `Approved ${count("approved")}` },
+            { value: "removed", label: `Removed ${count("removed")}` },
+          ]}
+        />
+        {choosingRepos ? (
+          <div className="or-shard-review__default">
+            <label htmlFor={defaultRepoId}>{DEFAULT_REPO_LABEL}</label>
+            <Select
+              id={defaultRepoId}
+              value={repos.fallback}
+              disabled={!repos.ready}
+              onChange={(event) => repos.setFallback(event.target.value)}
+            >
+              {repos.options.map((option) => (
+                <option key={option.repository.id} value={option.repository.id}>
+                  {option.repository.fullPath}
+                </option>
+              ))}
+            </Select>
+          </div>
+        ) : null}
+      </div>
+
+      <div className="or-shard-review__split">
+        <ol className="or-shard-review__list" aria-label="Drafted epics">
+          {shown.length === 0 ? (
+            <li className="or-feature__hint or-shard-review__empty">No drafts here.</li>
+          ) : (
+            shown.map((draft) => {
+              const decision = DECISION[draft.decision];
+              const repo = repos.target(repos.of(draft));
+              return (
+                <li key={draft.key}>
+                  <button
+                    type="button"
+                    className={[
+                      "or-shard-row",
+                      draft.decision === "removed" && "or-shard-row--removed",
+                    ]
+                      .filter(Boolean)
+                      .join(" ")}
+                    aria-current={draft.key === selected?.key ? "true" : undefined}
+                    onClick={() => setSelectedKey(draft.key)}
+                  >
+                    <StatusDot
+                      tone={draft.filed ? "good" : decision.tone}
+                      label={draft.filed ? "Filed" : decision.label}
+                    />
+                    <span className="or-shard-row__key">{draft.key}</span>
+                    <span className="or-shard-row__title">{draft.title}</span>
+                    <span
+                      className={[
+                        "or-shard-row__repo",
+                        differs(draft) && "or-shard-row__repo--differs",
+                      ]
+                        .filter(Boolean)
+                        .join(" ")}
+                    >
+                      {draft.filed
+                        ? `Filed as ${draft.filed.identifier}`
+                        : choosingRepos && draft.decision !== "removed" && repo
+                          ? repo.repository.fullPath
+                          : null}
+                    </span>
+                  </button>
+                </li>
+              );
+            })
+          )}
+        </ol>
+
+        {selected ? (
+          <DraftDetail
+            key={selected.key}
+            featureId={feature.id}
+            draft={selected}
+            drafts={drafts}
+            sections={shard.sections}
+            reviewing={reviewing}
+            repos={repos}
+            differs={differs(selected)}
+            next={nextPending(selected.key)}
+            edit={edits[selected.key] ?? null}
+            onEdit={(edit) =>
+              setEdits(({ [selected.key]: _, ...rest }) =>
+                edit ? { ...rest, [selected.key]: edit } : rest,
+              )
+            }
+            onSelect={(key) => {
+              setFilter("all");
+              setSelectedKey(key);
+            }}
+            onAdvance={(key) => {
+              // The next draft waits for review, so it stays shown under To review.
+              if (filter !== "pending") setFilter("all");
+              setSelectedKey(key);
+            }}
+          />
+        ) : null}
+      </div>
+
+      {reviewing ? (
+        <FileBar
+          feature={feature}
+          view={view}
+          shard={shard}
+          repos={repos}
+          onNext={(key) => {
+            setFilter("all");
+            setSelectedKey(key);
+          }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+/** A draft's title and description as being edited, before Save. */
+interface DraftEdit {
+  title: string;
+  description: string;
+}
+
+/** A Plan section's body, or null when the Plan no longer has it. */
 function sectionBody(sections: FeatureShardRow["sections"], name: string): string | null {
   const key = name.trim().toLowerCase();
   return sections.find((section) => section.name.trim().toLowerCase() === key)?.body ?? null;
 }
 
-function DraftCard({
+/**
+ * The selected draft: its decision and actions, its repo (chosen before or after approval,
+ * for any draft not removed or filed),
+ * the drafts it waits for and the Plan sections it covers (each opens its text in place),
+ * the verifier's notes, and its description or the editor.
+ */
+function DraftDetail({
   featureId,
   draft,
   drafts,
   sections,
   reviewing,
   repos,
+  differs,
+  next,
+  edit,
+  onEdit,
+  onSelect,
+  onAdvance,
 }: {
   featureId: string;
   draft: FeatureShardDraftRow;
@@ -348,17 +583,27 @@ function DraftCard({
   sections: FeatureShardRow["sections"];
   reviewing: boolean;
   repos: DraftRepos;
+  differs: boolean;
+  /** The next draft waiting for review, where Approve moves to. */
+  next: FeatureShardDraftRow | null;
+  /** The unsaved edit of this draft, or null when it isn't being edited. */
+  edit: DraftEdit | null;
+  /** Starts, changes or (with null) ends the edit. */
+  onEdit: (edit: DraftEdit | null) => void;
+  /** Shows another draft, whatever the filter shows. */
+  onSelect: (key: string) => void;
+  /** Moves to the next draft to review. */
+  onAdvance: (key: string) => void;
 }) {
   const repoSelectId = useId();
   const update = useUpdateShardDraft(featureId);
-  const [editing, setEditing] = useState(false);
-  const [title, setTitle] = useState(draft.title);
-  const [description, setDescription] = useState(draft.description);
+  const [openSection, setOpenSection] = useState<string | null>(null);
+  const editing = edit !== null;
+  const title = edit?.title ?? draft.title;
+  const description = edit?.description ?? draft.description;
   const decision = DECISION[draft.decision];
   const canChange = reviewing && !draft.filed;
-  const after = draft.dependsOn.map(
-    (key) => drafts.find((other) => other.key === key)?.title ?? key,
-  );
+  const repoId = repos.of(draft);
   const titleProblem = !title.trim()
     ? "Give the epic a title."
     : title.trim().length > SHARD_TITLE_MAX_LENGTH
@@ -374,24 +619,22 @@ function DraftCard({
     if (titleProblem || descriptionProblem) return;
     update.mutate(
       { key: draft.key, title: title.trim(), description: description.trim() },
-      { onSuccess: () => setEditing(false) },
+      { onSuccess: () => onEdit(null) },
     );
   };
+  const decide = (to: FeatureShardDraftRow["decision"]) =>
+    update.mutate({ key: draft.key, decision: to });
+  const openBody = openSection === null ? null : sectionBody(sections, openSection);
 
   return (
-    <article
-      className={["or-shard-draft", draft.decision === "removed" && "or-shard-draft--removed"]
-        .filter(Boolean)
-        .join(" ")}
-      aria-label={`${draft.key}: ${draft.title}`}
-    >
-      <div className="or-shard-draft__main">
-        <div className="or-shard-draft__head">
+    <article className="or-shard-detail" aria-label={`${draft.key}: ${draft.title}`}>
+      <header className="or-shard-detail__head">
+        <div className="or-shard-detail__title-row">
           <MetaBadge text={draft.key} mono />
-          <h4 className="or-shard-draft__title">{draft.title}</h4>
+          <h4 className="or-shard-detail__title">{draft.title}</h4>
           {draft.filed ? (
             <a
-              className="or-shard-draft__filed"
+              className="or-shard-detail__filed"
               href={draft.filed.url}
               target="_blank"
               rel="noreferrer"
@@ -403,111 +646,30 @@ function DraftCard({
           )}
           {draft.edited ? <MetaBadge text="Edited" /> : null}
         </div>
-
-        {editing ? (
-          <div className="or-shard-draft__editor">
-            <Field label="Title" stacked>
-              <TextInput
-                value={title}
-                onChange={(event) => setTitle(event.target.value)}
-                errorMessage={titleProblem ?? undefined}
-              />
-            </Field>
-            <Field
-              label="Description"
-              description="The epic in the epic format, in Markdown."
-              stacked
-            >
-              <Textarea
-                value={description}
-                rows={14}
-                mono
-                onChange={(event) => setDescription(event.target.value)}
-                errorMessage={descriptionProblem ?? undefined}
-              />
-            </Field>
-            <div className="or-shard-draft__actions">
-              <Button
-                size="sm"
-                disabled={update.isPending || Boolean(titleProblem || descriptionProblem)}
-                onClick={save}
-              >
-                Save
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  setTitle(draft.title);
-                  setDescription(draft.description);
-                  setEditing(false);
-                }}
-              >
-                Cancel
-              </Button>
-            </div>
-          </div>
-        ) : (
-          <Markdown className="or-shard-draft__description">{draft.description}</Markdown>
-        )}
-
-        {after.length > 0 ? <p className="or-feature__hint">After: {after.join(", ")}</p> : null}
-
-        {draft.notes.length > 0 ? (
-          <div className="or-shard-draft__notes">
-            <span className="or-shard-draft__label">Verifier&apos;s notes</span>
-            <ul>
-              {draft.notes.map((note, index) => (
-                <li key={index}>{note}</li>
-              ))}
-            </ul>
-          </div>
-        ) : null}
-
-        {canChange && draft.decision === "approved" && repos.options.length > 0 ? (
-          <Field
-            label={FILE_IN_LABEL}
-            htmlFor={repoSelectId}
-            description={targetDescription(
-              repos.options.find((option) => option.repository.id === repos.of(draft)),
-            )}
-            stacked
-          >
-            <Select
-              id={repoSelectId}
-              value={repos.of(draft)}
-              disabled={!repos.ready}
-              onChange={(event) => repos.choose(draft.key, event.target.value)}
-            >
-              {repos.options.map((option) => (
-                <option key={option.repository.id} value={option.repository.id}>
-                  {option.repository.fullPath}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        ) : null}
-
         {canChange && !editing ? (
-          <div className="or-shard-draft__actions">
+          <div className="or-shard-detail__actions">
             {draft.decision === "approved" ? (
               <Button
                 variant="outline"
                 size="sm"
                 icon={IconRestore}
                 disabled={update.isPending}
-                onClick={() => update.mutate({ key: draft.key, decision: "pending" })}
+                onClick={() => decide("pending")}
               >
                 Unapprove
               </Button>
             ) : (
               <Button
+                variant="solid"
                 size="sm"
                 icon={IconCheck}
                 disabled={update.isPending}
-                onClick={() => update.mutate({ key: draft.key, decision: "approved" })}
+                onClick={() => {
+                  decide("approved");
+                  if (next) onAdvance(next.key);
+                }}
               >
-                Approve
+                {next ? APPROVE_AND_NEXT : APPROVE}
               </Button>
             )}
             <Button
@@ -515,9 +677,7 @@ function DraftCard({
               size="sm"
               icon={IconPencil}
               onClick={() => {
-                setTitle(draft.title);
-                setDescription(draft.description);
-                setEditing(true);
+                onEdit({ title: draft.title, description: draft.description });
               }}
             >
               Edit
@@ -528,7 +688,7 @@ function DraftCard({
                 size="sm"
                 icon={IconRestore}
                 disabled={update.isPending}
-                onClick={() => update.mutate({ key: draft.key, decision: "pending" })}
+                onClick={() => decide("pending")}
               >
                 Restore
               </Button>
@@ -538,124 +698,325 @@ function DraftCard({
                 size="sm"
                 icon={IconTrash}
                 disabled={update.isPending}
-                onClick={() => update.mutate({ key: draft.key, decision: "removed" })}
+                onClick={() => decide("removed")}
               >
                 Remove
               </Button>
             )}
           </div>
         ) : null}
-      </div>
+      </header>
 
-      <aside className="or-shard-draft__covers" aria-label={`Plan sections ${draft.key} covers`}>
-        <span className="or-shard-draft__label">Covers</span>
-        {draft.covers.length === 0 ? (
-          <p className="or-feature__hint">No section of the Plan.</p>
-        ) : (
-          draft.covers.map((name) => {
-            const body = sectionBody(sections, name);
-            return (
-              <details key={name} className="or-shard-draft__section">
-                <summary>{name}</summary>
-                {body ? (
-                  <Markdown>{body}</Markdown>
+      <dl className="or-shard-detail__props">
+        {canChange && draft.decision !== "removed" && repos.options.length > 0 ? (
+          <>
+            <dt>
+              <label htmlFor={repoSelectId}>{FILE_IN_LABEL}</label>
+            </dt>
+            <dd>
+              <Select
+                id={repoSelectId}
+                value={repoId}
+                disabled={!repos.ready}
+                onChange={(event) => repos.choose(draft.key, event.target.value)}
+              >
+                {repos.options.map((option) => (
+                  <option key={option.repository.id} value={option.repository.id}>
+                    {option.repository.fullPath}
+                  </option>
+                ))}
+              </Select>
+              <span className="or-shard-detail__muted">
+                {targetDescription(repos.target(repoId))}
+              </span>
+              {differs ? (
+                <span className="or-shard-detail__differs">{NOT_DEFAULT_NOTE}</span>
+              ) : null}
+            </dd>
+          </>
+        ) : null}
+        {draft.dependsOn.length > 0 ? (
+          <>
+            <dt>After</dt>
+            <dd>
+              {draft.dependsOn.map((key) => {
+                const other = drafts.find((candidate) => candidate.key === key);
+                return other ? (
+                  <button
+                    key={key}
+                    type="button"
+                    className="or-shard-chip"
+                    onClick={() => onSelect(key)}
+                  >
+                    {other.key} {other.title}
+                  </button>
                 ) : (
-                  <p className="or-feature__hint">The Plan has no section by this name.</p>
-                )}
-              </details>
-            );
-          })
-        )}
-      </aside>
+                  <span key={key} className="or-shard-chip">
+                    {key}
+                  </span>
+                );
+              })}
+            </dd>
+          </>
+        ) : null}
+        <dt>Covers</dt>
+        <dd>
+          {draft.covers.length === 0 ? (
+            <span className="or-shard-detail__muted">No section of the Plan.</span>
+          ) : (
+            draft.covers.map((name) => (
+              <button
+                key={name}
+                type="button"
+                className="or-shard-chip"
+                aria-expanded={openSection === name}
+                onClick={() => setOpenSection((open) => (open === name ? null : name))}
+              >
+                {name}
+              </button>
+            ))
+          )}
+        </dd>
+      </dl>
+
+      {openSection !== null ? (
+        <div className="or-shard-detail__section" role="region" aria-label={`Plan: ${openSection}`}>
+          {openBody ? (
+            <Markdown>{openBody}</Markdown>
+          ) : (
+            <p className="or-feature__hint">The Plan has no section by this name.</p>
+          )}
+        </div>
+      ) : null}
+
+      {draft.notes.length > 0 ? (
+        <div className="or-shard-detail__notes" role="note" aria-label="Verifier's notes">
+          <span className="or-shard-detail__notes-label">Verifier</span>
+          {draft.notes.length === 1 ? (
+            <span>{draft.notes[0]}</span>
+          ) : (
+            <ul>
+              {draft.notes.map((note, index) => (
+                <li key={index}>{note}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ) : null}
+
+      {editing ? (
+        <div className="or-shard-detail__editor">
+          <Field label="Title" stacked>
+            <TextInput
+              value={title}
+              onChange={(event) => onEdit({ title: event.target.value, description })}
+              errorMessage={titleProblem ?? undefined}
+            />
+          </Field>
+          <Field
+            label="Description"
+            description="The epic in the epic format, in Markdown."
+            stacked
+          >
+            <Textarea
+              value={description}
+              rows={18}
+              mono
+              onChange={(event) => onEdit({ title, description: event.target.value })}
+              errorMessage={descriptionProblem ?? undefined}
+            />
+          </Field>
+          <div className="or-shard-detail__actions">
+            <Button
+              size="sm"
+              disabled={update.isPending || Boolean(titleProblem || descriptionProblem)}
+              onClick={save}
+            >
+              Save
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => onEdit(null)}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <Markdown className="or-shard-detail__description">{draft.description}</Markdown>
+      )}
     </article>
   );
 }
 
 /**
- * Filing the approved drafts: File all in sets every draft's repo at once (each draft can
- * still change its own), and how the tracker shows them.
+ * The bar under the queue while reviewing: how many drafts are decided (a bar of approved
+ * and removed) with a jump to the next one to review, how many epics go to each repo, and
+ * Review and file, which waits until every draft is decided and opens the filing sheet.
  */
 function FileBar({
   feature,
   view,
   shard,
   repos,
-  chooseAll,
+  onNext,
 }: {
   feature: FeatureRow;
   view: FeatureShardView;
   shard: FeatureShardRow;
   repos: DraftRepos;
-  chooseAll: (repositoryId: string) => void;
+  onNext: (key: string) => void;
 }) {
-  const selectId = useId();
+  const [confirming, setConfirming] = useState(false);
   const fileShard = useFileShard(feature.id);
-  const unfiled = shard.drafts.filter((draft) => draft.decision === "approved" && !draft.filed);
-  const chosen = unfiled.map((draft) => ({ key: draft.key, repositoryId: repos.of(draft) }));
-  const distinct = new Set(chosen.map((draft) => draft.repositoryId));
-  // The repo every draft shares (the default with none to file), else none: they differ.
-  const all = distinct.size > 1 ? "" : ([...distinct][0] ?? repos.preferred);
-  const pending = shard.drafts.filter((draft) => draft.decision === "pending").length;
-  const approved = shard.drafts.filter((draft) => draft.decision === "approved").length;
+  const drafts = shard.drafts;
+  const unfiled = drafts.filter(toFile);
+  const chosen = unfiled.map((draft) => ({
+    key: draft.key,
+    repositoryId: repos.of(draft),
+  }));
+  const pending = drafts.filter((draft) => draft.decision === "pending");
+  const approved = drafts.filter((draft) => draft.decision === "approved").length;
+  const removed = drafts.filter((draft) => draft.decision === "removed").length;
   const unchosen = chosen.some((draft) => !draft.repositoryId);
+  const noTargets = repos.ready && repos.options.length === 0;
+  const byRepo = new Map<string, FeatureShardDraftRow[]>();
+  for (const draft of unfiled) {
+    const id = repos.of(draft);
+    byRepo.set(id, [...(byRepo.get(id) ?? []), draft]);
+  }
+  const reason =
+    pending.length > 0
+      ? UNDECIDED_HINT(pending.length)
+      : unfiled.length === 0
+        ? NOTHING_APPROVED_HINT
+        : repos.failed
+          ? TARGETS_FAILED
+          : noTargets
+            ? NO_TARGETS
+            : unchosen
+              ? TARGETS_LOADING
+              : undefined;
+  const mapping =
+    view.featureMapping === "parent-issue"
+      ? `${MAPPING_PARENT_ISSUE}${view.parentIssue ? ` (${view.parentIssue.identifier})` : ""}`
+      : MAPPING_OMNIRALPH;
+  const percent = (part: number) => `${(part / drafts.length) * 100}%`;
 
   return (
-    <div className="or-feature-shard__file">
+    <div className="or-shard-review__foot" role="region" aria-label="Filing">
       {shard.error ? (
         <p className="or-feature__error" role="alert">
           {shard.error}
         </p>
       ) : null}
-      {repos.ready && repos.options.length === 0 ? (
-        <p className="or-feature__note">{NO_TARGETS}</p>
-      ) : (
-        <Field
-          label={FILE_ALL_IN_LABEL}
-          htmlFor={selectId}
-          description={
-            all
-              ? targetDescription(repos.options.find((option) => option.repository.id === all))
-              : undefined
-          }
-          stacked
-        >
-          <Select
-            id={selectId}
-            value={all}
-            disabled={!repos.ready}
-            onChange={(event) => {
-              if (event.target.value) chooseAll(event.target.value);
-            }}
+      {noTargets ? <p className="or-feature__note">{NO_TARGETS}</p> : null}
+      {repos.failed ? <p className="or-feature__error">{TARGETS_FAILED}</p> : null}
+      <div className="or-shard-review__foot-row">
+        <div className="or-shard-review__progress">
+          <span
+            className="or-shard-review__track"
+            role="progressbar"
+            aria-label="Drafts decided"
+            aria-valuemin={0}
+            aria-valuemax={drafts.length}
+            aria-valuenow={approved + removed}
           >
-            {all ? null : (
-              <option value="" disabled>
-                {MIXED_REPOS}
-              </option>
-            )}
-            {repos.options.map((option) => (
-              <option key={option.repository.id} value={option.repository.id}>
-                {option.repository.fullPath}
-              </option>
+            <span className="or-shard-review__fill--good" style={{ width: percent(approved) }} />
+            <span className="or-shard-review__fill--removed" style={{ width: percent(removed) }} />
+          </span>
+          <span className="or-shard-review__count">
+            <strong>
+              {approved + removed} of {drafts.length}
+            </strong>{" "}
+            decided
+            {pending.length > 0 ? (
+              <>
+                {" · "}
+                <button
+                  type="button"
+                  className="or-shard-review__next"
+                  onClick={() => onNext(pending[0]!.key)}
+                >
+                  {pending.length} to review
+                </button>
+              </>
+            ) : null}
+          </span>
+        </div>
+        {!noTargets && byRepo.size > 0 ? (
+          <ul className="or-shard-review__repos" aria-label="Epics per repo">
+            {[...byRepo].map(([id, list]) => (
+              <li key={id}>
+                <strong>{list.length}</strong> →{" "}
+                {repos.target(id)?.repository.fullPath ?? "No repo"}
+              </li>
             ))}
-          </Select>
-        </Field>
-      )}
-      <p className="or-feature__hint">
-        {view.featureMapping === "parent-issue"
-          ? `${MAPPING_PARENT_ISSUE}${view.parentIssue ? ` (${view.parentIssue.identifier})` : ""}`
-          : MAPPING_OMNIRALPH}{" "}
-        {TRIAGE_NOTE}
-      </p>
-      {pending > 0 ? <p className="or-feature__hint">{UNDECIDED_HINT(pending)}</p> : null}
-      <div className="or-shard-draft__actions">
+          </ul>
+        ) : null}
         <Button
           variant="primary"
-          disabled={fileShard.isPending || pending > 0 || approved === 0 || unchosen}
-          onClick={() => fileShard.mutate({ drafts: chosen })}
+          disabled={fileShard.isPending || Boolean(reason)}
+          disabledReason={reason}
+          onClick={() => setConfirming(true)}
         >
-          {FILE_ACTION(approved)}
+          {REVIEW_ACTION(unfiled.length)}
         </Button>
       </div>
+
+      <Sheet
+        open={confirming}
+        onOpenChange={setConfirming}
+        title={FILE_ACTION(unfiled.length)}
+        description={`In ${byRepo.size} ${byRepo.size === 1 ? "repo" : "repos"}.${
+          removed > 0
+            ? ` ${removed} removed ${removed === 1 ? "draft isn't" : "drafts aren't"} filed.`
+            : ""
+        }`}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setConfirming(false)}>
+              Back to review
+            </Button>
+            <Button
+              variant="primary"
+              // The drafts are live: another member can undo a decision while this is open.
+              disabled={fileShard.isPending || Boolean(reason)}
+              disabledReason={reason}
+              onClick={() =>
+                fileShard.mutate({ drafts: chosen }, { onSuccess: () => setConfirming(false) })
+              }
+            >
+              {FILE_ACTION(unfiled.length)}
+            </Button>
+          </>
+        }
+      >
+        <div className="or-shard-file">
+          {[...byRepo].map(([id, list]) => {
+            const target = repos.target(id);
+            return (
+              <section
+                key={id}
+                className="or-shard-file__group"
+                aria-label={target?.repository.fullPath ?? id}
+              >
+                <header className="or-shard-file__head">
+                  <strong>{target?.repository.fullPath}</strong>
+                  <span>{targetDescription(target)}</span>
+                </header>
+                <ul>
+                  {list.map((draft) => (
+                    <li key={draft.key}>
+                      <span className="or-shard-row__key">{draft.key}</span> {draft.title}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            );
+          })}
+          <p className="or-feature__hint">
+            {mapping} {TRIAGE_NOTE}
+          </p>
+        </div>
+      </Sheet>
     </div>
   );
 }
