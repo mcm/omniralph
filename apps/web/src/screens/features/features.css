@@ -64,13 +64,33 @@
   width: 25%;
 }
 
-/* One feature. */
+/* One feature, across the page's width like the other detail pages. */
 .or-feature {
+  container: or-feature / inline-size;
   display: flex;
   flex-direction: column;
   gap: 20px;
-  max-width: 880px;
   padding: 20px 28px 32px;
+}
+
+/* Progress, Planning and Epics. */
+.or-feature__tabs > .or-tab-panel {
+  padding-top: 16px;
+}
+
+/* The PRFAQ and Plan, with the attachments below; beside them on a wide page. */
+.or-feature__planning {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+@container or-feature (min-width: 1100px) {
+  .or-feature__planning {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(280px, 360px);
+    align-items: start;
+  }
 }
 
 .or-feature__empty {
