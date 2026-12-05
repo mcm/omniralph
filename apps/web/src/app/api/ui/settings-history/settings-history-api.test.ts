@@ -89,6 +89,7 @@ const baseReviews: ReviewsCardInput = {
   reviewsEnabled: true,
   triggers: { onOpen: true, onPush: true, drafts: false },
   depth: "standard",
+  deslop: false,
   pathExcludes: [],
   reviewerInstructions: "",
   documentation: { check: "off", depth: "standard", updateTargets: "omniralph" },

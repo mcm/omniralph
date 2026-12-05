@@ -685,6 +685,8 @@ export async function getRepositoryReviewSettings(
   repositoryId: string,
 ): Promise<{
   depth: ReviewDepth;
+  /** Its looped reviews also run the `deslop` check type. */
+  deslop: boolean;
   customInstructions: string | null;
   pathExcludes: string[];
   rules: Rule[];
@@ -702,6 +704,7 @@ export async function getRepositoryReviewSettings(
     .orderBy(asc(rules.createdAt), asc(rules.id));
   return {
     depth: row.repository.reviewDepth,
+    deslop: row.repository.deslopCheck,
     customInstructions: row.repository.customInstructions,
     pathExcludes: row.repository.pathExcludes,
     rules: repoRules,

@@ -100,8 +100,8 @@ function recordRepositoryChanged(
 // ── Reviews ─────────────────────────────────────────────────────────────────
 
 /**
- * Saves the Reviews card: the switch, triggers, depth, skip paths, reviewer instructions and
- * the documentation check (mode, depth and update targets).
+ * Saves the Reviews card: the switch, triggers, depth, the deslop pass, skip paths, reviewer
+ * instructions and the documentation check (mode, depth and update targets).
  */
 export async function saveReviewsCard(
   db: Database,
@@ -113,6 +113,7 @@ export async function saveReviewsCard(
     enabled: input.reviewsEnabled,
     triggers: input.triggers,
     depth: input.depth,
+    deslop: input.deslop,
     pathExcludes: input.pathExcludes,
     reviewerInstructions: input.reviewerInstructions.trim(),
     documentation: input.documentation,
@@ -126,6 +127,7 @@ export async function saveReviewsCard(
       if (isDeepStrictEqual(reviewsCard(current), wanted)) return current;
       await updateRepositorySettings(tx, current.organizationId, current.id, {
         depth: wanted.depth,
+        deslop: wanted.deslop,
         triggers: wanted.triggers,
         pathExcludes: wanted.pathExcludes,
         customInstructions: wanted.reviewerInstructions,

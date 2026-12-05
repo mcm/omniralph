@@ -179,6 +179,7 @@ export function repoDetail(
       enabled: row.reviewsEnabled,
       triggers: { onOpen: true, onPush: true, drafts: false },
       depth: "standard",
+      deslop: false,
       pathExcludes: [],
       reviewerInstructions: "",
       documentation: { check: "off", depth: "standard", updateTargets: "omniralph" },

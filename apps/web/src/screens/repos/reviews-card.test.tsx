@@ -81,6 +81,7 @@ const savedCard = (body: ReviewsCardInput): ReviewsCard => ({
   enabled: body.reviewsEnabled,
   triggers: body.triggers,
   depth: body.depth,
+  deslop: body.deslop,
   pathExcludes: body.pathExcludes,
   reviewerInstructions: body.reviewerInstructions.trim(),
   documentation: body.documentation,
@@ -199,6 +200,7 @@ describe("the Reviews card", () => {
         enabled: true,
         triggers: { onOpen: true, onPush: false, drafts: true },
         depth: "standard",
+        deslop: false,
         pathExcludes: ["dist/**"],
         reviewerInstructions: "Be brief.",
         documentation: { check: "off", depth: "standard", updateTargets: "omniralph" },
@@ -293,6 +295,7 @@ describe("the Reviews card", () => {
       reviewsEnabled: true,
       triggers: { onOpen: true, onPush: true, drafts: false },
       depth: "deep",
+      deslop: false,
       pathExcludes: [],
       reviewerInstructions: "Check migrations.",
       documentation: { check: "off", depth: "standard", updateTargets: "omniralph" },
@@ -334,6 +337,9 @@ describe("the Reviews card", () => {
   });
 
   it("stages every trigger and skip path change, provider-worded", async () => {
+    // The deslop pass is on: the save sends it unchanged.
+    const detail = repoDetail(portalRow());
+    details[REPO_PORTAL] = { ...detail, reviews: { ...detail.reviews, deslop: true } };
     renderRepos();
     const card = await reviewsCard();
     const user = userEvent.setup();
@@ -354,6 +360,7 @@ describe("the Reviews card", () => {
       reviewsEnabled: true,
       triggers: { onOpen: false, onPush: false, drafts: true },
       depth: "standard",
+      deslop: true,
       pathExcludes: ["vendor/**"],
       reviewerInstructions: "",
       documentation: { check: "off", depth: "standard", updateTargets: "omniralph" },

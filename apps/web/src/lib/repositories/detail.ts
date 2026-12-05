@@ -67,6 +67,7 @@ export function reviewsCard(repository: Repository): ReviewsCard {
       drafts: repository.triggers.drafts,
     },
     depth: repository.reviewDepth,
+    deslop: repository.deslopCheck,
     pathExcludes: repository.pathExcludes,
     reviewerInstructions: repository.customInstructions ?? "",
     documentation: {

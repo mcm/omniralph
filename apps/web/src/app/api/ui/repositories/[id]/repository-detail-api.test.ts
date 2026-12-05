@@ -270,6 +270,8 @@ describe.skipIf(!databaseAvailable)("GET /api/ui/repositories/{id}", () => {
       enabled: true,
       triggers: { onOpen: true, onPush: true, drafts: false },
       depth: "deep",
+      // Off until an admin turns it on.
+      deslop: false,
       pathExcludes: ["vendor/**"],
       reviewerInstructions: "Mind the migrations.",
       documentation: { check: "off", depth: "standard", updateTargets: "omniralph" },

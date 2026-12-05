@@ -389,6 +389,29 @@ describe.skipIf(!databaseAvailable)(
         },
       );
 
+      it("gives neither a single-pass review task nor the docs check a deslop pass", async () => {
+        await configure("github", "comment");
+        await db
+          .update(repositories)
+          .set({ deslopCheck: true })
+          .where(eq(repositories.id, repoIds.github));
+        try {
+          const enqueued = await enqueue("github", ++prCounter);
+          expect(enqueued.runs.map((r) => [r.taskId, r.checkType])).toEqual([
+            ["builtin:review-pr", null],
+            ["builtin:check-docs", null],
+          ]);
+          for (const job of await runJobs(enqueued.reviewRunId)) {
+            expect(reviewTriggerContext(job.payload).pass).toBeUndefined();
+          }
+        } finally {
+          await db
+            .update(repositories)
+            .set({ deslopCheck: false })
+            .where(eq(repositories.id, repoIds.github));
+        }
+      });
+
       it("leaves the docs check to agents that report documentation updates", async () => {
         await configure("github", "comment");
         await db.delete(jobs);

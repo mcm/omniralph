@@ -167,6 +167,7 @@ const baseReviews: ReviewsCardInput = {
   reviewsEnabled: true,
   triggers: { onOpen: true, onPush: true, drafts: false },
   depth: "standard",
+  deslop: false,
   pathExcludes: [],
   reviewerInstructions: "",
   documentation: baseDocumentation,
@@ -338,6 +339,7 @@ describe.skipIf(!databaseAvailable)("repo card saves", () => {
         reviewsEnabled: false,
         triggers: { onOpen: false, onPush: true, drafts: true },
         depth: "quick",
+        deslop: false,
         pathExcludes: ["*.snap", "/docs/**"],
         reviewerInstructions: "  Prefer early returns.  ",
         documentation: baseDocumentation,
@@ -347,6 +349,7 @@ describe.skipIf(!databaseAvailable)("repo card saves", () => {
         enabled: false,
         triggers: { onOpen: false, onPush: true, drafts: true },
         depth: "quick",
+        deslop: false,
         pathExcludes: ["*.snap", "/docs/**"],
         reviewerInstructions: "Prefer early returns.",
         documentation: baseDocumentation,
@@ -395,6 +398,7 @@ describe.skipIf(!databaseAvailable)("repo card saves", () => {
         reviewsEnabled: false,
         triggers: { onOpen: false, onPush: true, drafts: true },
         depth: "quick",
+        deslop: false,
         pathExcludes: ["*.snap", "/docs/**"],
         reviewerInstructions: "Prefer early returns.",
         documentation: baseDocumentation,
@@ -473,6 +477,45 @@ describe.skipIf(!databaseAvailable)("repo card saves", () => {
         documentationUpdateTargets: "same-repo",
       });
       await reviews(baseReviews);
+    });
+
+    it("saves the deslop pass in one entry, and keeps it on a save that leaves it alone", async () => {
+      expect(await getRepository(db, repoId)).toMatchObject({ deslopCheck: false });
+      const { status, body, changes } = await reviews({ ...baseReviews, deslop: true });
+      expect(status).toBe(200);
+      expect(cardSaveResultSchema(reviewsCardSchema).parse(body).card.deslop).toBe(true);
+      expect(await getRepository(db, repoId)).toMatchObject({ deslopCheck: true });
+      const detail = await detailRoute.GET(new Request("http://localhost/api/ui"), {
+        params: Promise.resolve({ id: repoId }),
+      });
+      expect(((await detail.json()) as { reviews: { deslop: boolean } }).reviews.deslop).toBe(true);
+      expect((await history("repository.reviews"))[0]!.changes).toEqual([
+        { field: "deslop", label: "Flag AI slop", before: "Off", after: "On" },
+      ]);
+      expect(kinds(changes)).toEqual(["repository", "settings:repository.reviews"]);
+
+      // Another field's save sends the card as shown, deslop still on: it stays on.
+      expect(
+        (await reviews({ ...baseReviews, deslop: true, reviewerInstructions: "Be brief." })).status,
+      ).toBe(200);
+      expect(await getRepository(db, repoId)).toMatchObject({ deslopCheck: true });
+      expect((await history("repository.reviews"))[0]!.changes).toEqual([
+        {
+          field: "reviewerInstructions",
+          label: "Reviewer instructions",
+          before: null,
+          after: "Be brief.",
+        },
+      ]);
+
+      expect((await reviews(baseReviews)).status).toBe(200);
+      expect(await getRepository(db, repoId)).toMatchObject({ deslopCheck: false });
+      expect((await history("repository.reviews"))[0]!.changes).toContainEqual({
+        field: "deslop",
+        label: "Flag AI slop",
+        before: "On",
+        after: "Off",
+      });
     });
 
     it("refuses documentation values outside each choice with 400, saving and publishing nothing", async () => {

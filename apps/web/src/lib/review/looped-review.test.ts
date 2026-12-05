@@ -8,6 +8,7 @@ import {
   jobs,
   listRunIterations,
   organizations,
+  repositories,
   reviewRuns,
   reviews,
   upsertScmConnection,
@@ -22,7 +23,9 @@ import {
 } from "@omniralph/db/testing";
 import type { ChangeRequest, InlineComment, ScmAdapter } from "@omniralph/scm";
 import {
+  agentVersionAtLeast,
   CORRELATION_JOB_TYPE,
+  DESLOP_CHECK_MIN_AGENT_VERSION,
   CorrelationTriggerContext,
   FINDING_VERIFICATION_JOB_TYPE,
   FindingVerificationTriggerContext,
@@ -34,7 +37,7 @@ import {
   type ReviewTaskResult,
 } from "@omniralph/shared";
 import { and, asc, eq } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as Adapters from "@/lib/scm/adapters";
 
 vi.mock("server-only", () => ({}));
@@ -326,6 +329,81 @@ describe.skipIf(!databaseAvailable)("looped reviews", { timeout: 60_000 }, () =>
           maxIterations: 2,
         },
       ]);
+    }
+  });
+
+  describe("with the repository's deslop pass on", () => {
+    beforeEach(async () => {
+      await db.update(repositories).set({ deslopCheck: true }).where(eq(repositories.id, repoId));
+    });
+
+    afterEach(async () => {
+      await db.update(repositories).set({ deslopCheck: false }).where(eq(repositories.id, repoId));
+    });
+
+    it.each(["quick", "standard", "deep"] as const)(
+      "adds a deslop review at %s, its first pass on agents that run deslop",
+      async (depth) => {
+        const run = await enqueue(depth);
+        expect(run.runs.map((r) => r.checkType)).toEqual([
+          "security",
+          "stability",
+          "performance",
+          "compatibility",
+          "deslop",
+        ]);
+        const deslop = run.byType("deslop");
+        expect(await reviewRow(deslop.reviewId)).toMatchObject({
+          checkType: "deslop",
+          status: "queued",
+          depth,
+        });
+        const job = (await getJob(db, deslop.jobId))!;
+        expect(reviewTriggerContext(job.payload).pass).toMatchObject({
+          checkType: "deslop",
+          number: 1,
+        });
+        expect(job.minAgentVersion).not.toBeNull();
+        expect(agentVersionAtLeast(job.minAgentVersion!, DESLOP_CHECK_MIN_AGENT_VERSION)).toBe(
+          true,
+        );
+        expect(await iterations(deslop.reviewId)).toMatchObject([
+          { number: 1, status: "working", workerJobId: job.id },
+        ]);
+      },
+    );
+
+    it("verifies a deslop pass and runs its next pass on agents that run deslop", async () => {
+      const run = await enqueue("standard");
+      const deslop = run.byType("deslop").reviewId;
+      const verifier = await runPass(
+        deslop,
+        "deslop",
+        [finding({ severity: "low", title: "Comment restates the code" })],
+        ["confirmed"],
+      );
+      expect(agentVersionAtLeast(verifier!.minAgentVersion!, DESLOP_CHECK_MIN_AGENT_VERSION)).toBe(
+        true,
+      );
+      const [, second] = await iterations(deslop);
+      const job = (await getJob(db, second!.workerJobId!))!;
+      expect(reviewTriggerContext(job.payload).pass).toMatchObject({
+        checkType: "deslop",
+        number: 2,
+      });
+      expect(agentVersionAtLeast(job.minAgentVersion!, DESLOP_CHECK_MIN_AGENT_VERSION)).toBe(true);
+    });
+  });
+
+  it("leaves the other check types' jobs without the deslop minimum when it's off", async () => {
+    const run = await enqueue("quick");
+    expect(run.runs.some((r) => r.checkType === "deslop")).toBe(false);
+    for (const taskRun of run.runs) {
+      const job = (await getJob(db, taskRun.jobId))!;
+      expect(
+        job.minAgentVersion !== null &&
+          agentVersionAtLeast(job.minAgentVersion, DESLOP_CHECK_MIN_AGENT_VERSION),
+      ).toBe(false);
     }
   });
 
