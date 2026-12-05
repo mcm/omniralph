@@ -97,6 +97,26 @@ describe("builtin:verify-findings", () => {
     );
   });
 
+  it("confirms a deslop pass's slop findings instead of rejecting them as style", async () => {
+    const deslop = render({
+      ...context,
+      verification: { ...context.verification, checkType: "deslop", deslop: true },
+    });
+    expect(deslop).toContain("This is a deslop pass");
+    expect(deslop).toContain("don't reject a finding only because it is about style");
+    expect(deslop).toContain(
+      "Confirm a slop finding when the code at the head has the slop it describes, the change introduced it",
+    );
+    await expect(deslop).toMatchFileSnapshot("__snapshots__/verify-findings.deslop.md");
+    // Other check types' prompts don't change.
+    const security = render({
+      ...context,
+      verification: { ...context.verification, deslop: false },
+    });
+    expect(security).toBe(render());
+    expect(security).not.toContain("deslop");
+  });
+
   it("leaves out the file list without one", () => {
     const prompt = render({
       ...context,

@@ -62,6 +62,7 @@ export const REVIEW_CHECK_TYPES = [
   "performance",
   "compatibility",
   "maintainability",
+  "deslop",
 ] as const;
 export const ReviewCheckType = z.enum(REVIEW_CHECK_TYPES);
 export type ReviewCheckType = z.infer<typeof ReviewCheckType>;
@@ -69,7 +70,7 @@ export type ReviewCheckType = z.infer<typeof ReviewCheckType>;
 /**
  * The check types a looped review fans out to: every one `planChecks` plans
  * by default (maintainability only runs when enabled, and nothing enables it
- * yet).
+ * yet). Deslop isn't one: it runs only on repositories that turn it on.
  */
 export const LOOPED_REVIEW_CHECK_TYPES = [
   "security",

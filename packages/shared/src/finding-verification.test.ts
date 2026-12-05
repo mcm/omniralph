@@ -5,6 +5,7 @@ import {
   applyFindingVerification,
   findingVerificationContext,
   FindingVerificationOutput,
+  FindingVerificationTriggerContext,
   isRateLimitError,
   MAX_UNREACHED_AREAS,
   MAX_VERIFICATION_REASON_LENGTH,
@@ -123,6 +124,21 @@ describe("findingVerificationContext", () => {
     const context = findingVerificationContext({ ...request, files: [], findings: many });
     expect(context.verification.files).toBeNull();
     expect(context.verification.findings).toHaveLength(MAX_VERIFIED_FINDINGS);
+  });
+
+  it("flags a deslop pass's verification, and keeps the flag through parsing", () => {
+    const deslop = findingVerificationContext({ ...request, checkType: "deslop" });
+    expect(deslop.verification.deslop).toBe(true);
+    expect(FindingVerificationTriggerContext.parse(deslop).verification.deslop).toBe(true);
+    for (const checkType of ["security", "stability", "maintainability"]) {
+      expect(findingVerificationContext({ ...request, checkType }).verification.deslop).toBe(false);
+    }
+  });
+
+  it("reads a context stored before the flag as not deslop", () => {
+    const { deslop: _, ...verification } = findingVerificationContext(request).verification;
+    const stored = { ...findingVerificationContext(request), verification };
+    expect(FindingVerificationTriggerContext.parse(stored).verification.deslop).toBe(false);
   });
 });
 

@@ -64,6 +64,14 @@ export const TRACKER_PROTOCOL_MIN_AGENT_VERSION = AGENT_VERSION_FOR_TRACKER;
 export const DOCUMENTATION_CHECK_MIN_AGENT_VERSION = "2.3.2";
 
 /**
+ * The first agent release that can run a deslop pass: it accepts
+ * `pass.checkType: "deslop"` with its guidance, and keeps a verification
+ * context's `deslop` flag so its verifier confirms slop findings. Deslop pass
+ * runs and their verification runs carry it as their `min_agent_version`.
+ */
+export const DESLOP_CHECK_MIN_AGENT_VERSION = "2.5.0";
+
+/**
  * The first agent release that honours a request payload's `expectedHeadSha`
  * (a `pull-request` run committing documentation updates to a person's PR/MR):
  * it refuses a branch that moved and ships exactly one normal commit. Older

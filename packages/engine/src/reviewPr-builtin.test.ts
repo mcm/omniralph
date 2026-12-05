@@ -183,6 +183,9 @@ const CASES: Record<string, Case> = {
     previousFindings: PREVIOUS,
     checkType: "maintainability",
   },
+  // Deslop runs at quick depth too, where its low-severity findings are still reported.
+  "check-deslop": { profile: "standard", diff: "basic", checkType: "deslop" },
+  "check-deslop-quick": { profile: "quick", diff: "tricky", checkType: "deslop" },
   // Later passes: what earlier passes confirmed and didn't reach.
   "check-security-pass-2": {
     profile: "deep",

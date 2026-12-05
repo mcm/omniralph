@@ -237,7 +237,9 @@ export type CheckType = (typeof CHECK_TYPES)[number];
 /**
  * The finding categories (and so the rubric `## … (category)` sections) each
  * check type reviews. Maintainability has no rubric category yet: its pass
- * reads only the shared rubric sections.
+ * reads only the shared rubric sections. Deslop reports AI-generated code
+ * slop, not defects, so it reads only the shared sections too (and names its
+ * category in its focus).
  */
 export const CHECK_TYPE_CATEGORIES: Readonly<Record<CheckType, readonly FindingCategory[]>> = {
   security: ["security"],
@@ -245,6 +247,7 @@ export const CHECK_TYPE_CATEGORIES: Readonly<Record<CheckType, readonly FindingC
   performance: ["performance"],
   compatibility: ["breaking-change", "tests"],
   maintainability: [],
+  deslop: [],
 };
 
 /** Most files one check-type pass reads at once; larger changes are split into groups. */
@@ -267,6 +270,8 @@ export function isTestPath(path: string): boolean {
 export interface ChecksOptions extends PlanOptions {
   /** Plan the maintainability check type too (off by default). */
   maintainability?: boolean;
+  /** Plan the deslop check type too (off by default). */
+  deslop?: boolean;
   /**
    * Tokens the review has left to spend (defaults to the profile's
    * `maxTokensPerReview`). It is split evenly across the planned check types.
@@ -388,8 +393,8 @@ export function splitBudget(total: number, weights: readonly number[]): number[]
  * Plans a looped review: the same file selection as `planReview`, then the
  * check types that apply to the included files. Security, stability and
  * compatibility cover every file in a rubric language, performance only
- * those outside test paths, and maintainability (when enabled) every file in
- * a rubric language. Files no check type covers (docs, config) go to
+ * those outside test paths, and maintainability and deslop (when enabled)
+ * every file in a rubric language. Files no check type covers (docs, config) go to
  * stability, so every included file is reviewed by at least one check type.
  *
  * The included files are grouped once (by directory above
@@ -406,7 +411,11 @@ export function planChecks(
   const selection = selectFiles(files, profile, options);
   const included = selection.included.map((c) => c.file);
   const tokensOf = new Map(selection.included.map((c) => [c.file, c.tokens]));
-  const types = CHECK_TYPES.filter((type) => type !== "maintainability" || options.maintainability);
+  const types = CHECK_TYPES.filter(
+    (type) =>
+      (type !== "maintainability" || options.maintainability) &&
+      (type !== "deslop" || options.deslop),
+  );
 
   const covered = new Map<CheckType, Set<DiffFile>>(types.map((type) => [type, new Set()]));
   for (const file of included) {
@@ -513,6 +522,7 @@ export function planCheckPass(
   const checks = planChecks(files, profile, {
     ...options,
     maintainability: options.maintainability ?? pass.checkType === "maintainability",
+    deslop: options.deslop ?? pass.checkType === "deslop",
   });
   const entry = checks.checks.find((check) => check.type === pass.checkType);
   if (!entry) return { checks, entry, files: [], tasks: [] };
