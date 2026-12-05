@@ -7,6 +7,7 @@ import {
   checksEffect,
   codingEnabledEffect,
   codingInstructionsEffect,
+  deslopEffect,
   historyRewriteEffect,
   openPullRequestEarlyEffect,
   playbookBindingEffect,
@@ -84,6 +85,22 @@ describe("Reviews effects", () => {
     });
     expect(reviewDraftsEffect(provider, false)).toMatchObject({
       effect: `Draft ${requests} aren't reviewed.`,
+    });
+  });
+
+  it("Flag AI slop on and off", () => {
+    expect(deslopEffect(true)).toEqual({
+      id: "deslop",
+      label: "Flag AI slop",
+      from: "Off",
+      to: "On",
+      effect:
+        "New reviews also flag comments, defensive code and casts that don't match the codebase.",
+    });
+    expect(deslopEffect(false)).toMatchObject({
+      from: "On",
+      to: "Off",
+      effect: "New reviews won't flag AI slop.",
     });
   });
 

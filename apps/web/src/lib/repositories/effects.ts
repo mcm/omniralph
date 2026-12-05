@@ -97,6 +97,14 @@ export function reviewDraftsEffect(provider: CodeHost, to: boolean): FieldEffect
   });
 }
 
+/** "Flag AI slop": the deslop pass each review adds. */
+export function deslopEffect(to: boolean): FieldEffect {
+  return toggle("deslop", "Flag AI slop", to, {
+    on: "New reviews also flag comments, defensive code and casts that don't match the codebase.",
+    off: "New reviews won't flag AI slop.",
+  });
+}
+
 /**
  * How many times longer a review at `to` takes than at `from`: each step deeper doubles the
  * typical time (`REVIEW_DEPTHS`: Deep is about 2× Standard, and Quick → Standard counts as
