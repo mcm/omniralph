@@ -1,6 +1,7 @@
 import {
   CODING_TASKS_MIN_AGENT_VERSION,
   agentVersionAtLeast,
+  DESLOP_CHECK_MIN_AGENT_VERSION,
   DOCUMENTATION_CHECK_MIN_AGENT_VERSION,
   EXPECTED_HEAD_MIN_AGENT_VERSION,
   QUERY_TASKS_MIN_AGENT_VERSION,
@@ -24,7 +25,10 @@ import { usesTrackerProtocol, type TaskDefinition, type TaskRequirements } from 
  * (coding tasks, and tasks with the tracker tools turned on) one that speaks it
  * (`TRACKER_PROTOCOL_MIN_AGENT_VERSION`), a documentation check (a review
  * run whose trigger context carries `documentation`) one that reports its
- * updates (`DOCUMENTATION_CHECK_MIN_AGENT_VERSION`), a run bound to a checked
+ * updates (`DOCUMENTATION_CHECK_MIN_AGENT_VERSION`), a deslop pass (a review
+ * run whose `pass.checkType` is `deslop`) or its verification (a run whose
+ * `verification.checkType` is) one that runs it
+ * (`DESLOP_CHECK_MIN_AGENT_VERSION`), a run bound to a checked
  * head (trigger context `expectedHeadSha`, a `pull-request` run's requests)
  * one that honours it (`EXPECTED_HEAD_MIN_AGENT_VERSION`), and a custom task the
  * `minAgentVersion` of the `requirements` stored with it: the highest that
@@ -83,6 +87,7 @@ export function runSpecMinAgentVersion(
     task.taskType === "review" && context.documentation != null
       ? DOCUMENTATION_CHECK_MIN_AGENT_VERSION
       : null,
+    isDeslopContext(context) ? DESLOP_CHECK_MIN_AGENT_VERSION : null,
     typeof context.expectedHeadSha === "string" ? EXPECTED_HEAD_MIN_AGENT_VERSION : null,
     stored,
   ].filter((version) => version !== null);
@@ -90,5 +95,15 @@ export function runSpecMinAgentVersion(
     (highest, version) =>
       highest === null || !agentVersionAtLeast(highest, version) ? version : highest,
     null,
+  );
+}
+
+/** Whether a trigger context is a deslop pass's (`pass.checkType`) or its verification's (`verification.checkType`). */
+function isDeslopContext(context: Record<string, unknown>): boolean {
+  return [context.pass, context.verification].some(
+    (part) =>
+      typeof part === "object" &&
+      part !== null &&
+      (part as { checkType?: unknown }).checkType === "deslop",
   );
 }

@@ -59,6 +59,9 @@ A JSON array; each finding has an \`id\`. Lines are head-side line numbers.
    - \`rejected\`: the code doesn't have the problem, it is handled elsewhere, the finding misreads the code, it is about code the change didn't touch or affect, or it is only a style preference.
    - Either way, cite the line your verdict relies on (\`path\` and \`line\` at the head) and say in \`reason\`, in one or two sentences, what that line shows.
    - A security finding must explain how the problem could be exploited. Reject one that doesn't, or whose exploit the code doesn't allow.
+{{#verification.deslop}}
+   - This is a deslop pass: its findings are AI-generated code slop, such as a comment a person wouldn't write or that doesn't match the file, a defensive check or try/catch block unusual for that part of the codebase, a cast to \`any\` (or the language's equivalent) that gets around a type error, or other style that doesn't match the file. Slop is what this pass is for, so don't reject a finding only because it is about style, and don't ask it for a failure scenario. Confirm a slop finding when the code at the head has the slop it describes, the change introduced it, and the surrounding code shows it doesn't match how that codebase is written. Reject one when the slop isn't there, was there before the change, or matches what the file and the code around it already do.
+{{/verification.deslop}}
    - When you can't tell, reject: an unproven finding isn't posted.
 3. Name the areas of the change the pass didn't reach: changed code in the files above where a {{verification.checkType}} problem could hide, that none of the findings looks at and that deserves a closer look. Give each its \`path\`, its lines (\`startLine\`, \`endLine\`, or null for the whole file) and in \`reason\` what to check there. Leave \`unreached\` empty when the pass covered the change.
 4. Don't change any files.
