@@ -169,6 +169,16 @@ export function isLoopedReviewTask(
 }
 
 /**
+ * The check types a looped review task's run fans out to: `LOOPED_REVIEW_CHECK_TYPES`, then
+ * `deslop` when the repository turns the deslop pass on (at every review depth).
+ */
+export function loopedReviewCheckTypes(settings: { deslop: boolean }): ReviewCheckType[] {
+  return settings.deslop
+    ? [...LOOPED_REVIEW_CHECK_TYPES, "deslop"]
+    : [...LOOPED_REVIEW_CHECK_TYPES];
+}
+
+/**
  * The review tasks a review run of `trigger` fans out to: each of
  * `taskIds` (deduplicated, in order) that is a review task accepting the
  * trigger. Unknown and non-review task IDs are skipped with a warning.
@@ -204,7 +214,8 @@ export async function reviewTasksFor(
  * the repository's review tasks taking this trigger (`reviewTasksFor`), a
  * `queued` review and a `review.task` job running that task (routed by the
  * task: task type `review`). A looped review task (`isLoopedReviewTask`)
- * gets one review per check type instead, each the loop of its passes
+ * gets one review per check type instead (`loopedReviewCheckTypes`: also
+ * `deslop` when the repo turns it on), each the loop of its passes
  * (`startReviewLoop`) whose first pass's job is created now, capped at the
  * depth's passes. When the repo's documentation check isn't `off`, the run
  * also has the documentation check (`builtin:check-docs`, `reviewTaskIdsOf`):
@@ -408,7 +419,7 @@ export async function enqueueReview(
         continue;
       }
       const checkTypes: readonly (ReviewCheckType | null)[] = isLoopedReviewTask(task, playbook)
-        ? LOOPED_REVIEW_CHECK_TYPES
+        ? loopedReviewCheckTypes(settings)
         : [null];
       for (const checkType of checkTypes) {
         const review = await createReview(db, {

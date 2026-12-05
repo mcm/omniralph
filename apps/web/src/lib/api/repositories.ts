@@ -256,6 +256,8 @@ export const reviewsCardSchema = z.object({
   enabled: z.boolean(),
   triggers: z.object({ onOpen: z.boolean(), onPush: z.boolean(), drafts: z.boolean() }),
   depth: ReviewDepthSchema,
+  /** Its looped reviews also run the deslop pass, which flags AI-generated code slop. */
+  deslop: z.boolean(),
   pathExcludes: z.array(z.string()),
   /** Empty for none. */
   reviewerInstructions: z.string(),
@@ -467,6 +469,7 @@ export const reviewsCardInputSchema = z.strictObject({
   reviewsEnabled: onOff,
   triggers: z.strictObject({ onOpen: onOff, onPush: onOff, drafts: onOff }),
   depth: ReviewDepthSchema,
+  deslop: onOff,
   pathExcludes: z
     .array(PathExcludeGlob)
     .max(MAX_PATH_EXCLUDES, `At most ${MAX_PATH_EXCLUDES} patterns.`),

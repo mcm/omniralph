@@ -1,0 +1,1 @@
+ALTER TABLE "repositories" ADD COLUMN "deslop_check" boolean DEFAULT false NOT NULL;

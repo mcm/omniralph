@@ -63,6 +63,7 @@ export interface ReviewsDraft {
   onPush: boolean;
   drafts: boolean;
   depth: ReviewDepth;
+  deslop: boolean;
   pathExcludes: string[];
   reviewerInstructions: string;
   documentationCheck: DocumentationCheckMode;
@@ -77,6 +78,7 @@ function toDraft(card: ReviewsCardData): ReviewsDraft {
     onPush: card.triggers.onPush,
     drafts: card.triggers.drafts,
     depth: card.depth,
+    deslop: card.deslop,
     pathExcludes: card.pathExcludes,
     reviewerInstructions: card.reviewerInstructions,
     documentationCheck: card.documentation.check,
@@ -91,6 +93,7 @@ export function reviewsInput(draft: ReviewsDraft): ReviewsCardInput {
     reviewsEnabled: draft.enabled,
     triggers: { onOpen: draft.onOpen, onPush: draft.onPush, drafts: draft.drafts },
     depth: draft.depth,
+    deslop: draft.deslop,
     pathExcludes: draft.pathExcludes,
     reviewerInstructions: draft.reviewerInstructions,
     documentation: {
