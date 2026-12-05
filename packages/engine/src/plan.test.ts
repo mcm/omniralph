@@ -336,6 +336,7 @@ describe("planChecks", () => {
   it("gives each check type its finding categories", () => {
     const plan = planChecks(diffOf("src/a.ts"), ROOMY, {
       maintainability: true,
+      deslop: true,
     });
     expect(Object.fromEntries(plan.checks.map((c) => [c.type, c.categories]))).toEqual({
       security: ["security"],
@@ -343,13 +344,14 @@ describe("planChecks", () => {
       performance: ["performance"],
       compatibility: ["breaking-change", "tests"],
       maintainability: [],
+      deslop: [],
     });
   });
 
-  it("plans maintainability only when enabled", () => {
-    expect(planChecks(diffOf("src/a.ts"), ROOMY).checks.map((c) => c.type)).not.toContain(
-      "maintainability",
-    );
+  it("plans maintainability and deslop only when enabled", () => {
+    const types = planChecks(diffOf("src/a.ts"), ROOMY).checks.map((c) => c.type);
+    expect(types).not.toContain("maintainability");
+    expect(types).not.toContain("deslop");
   });
 
   it("plans nothing when every file is skipped", () => {
@@ -558,6 +560,13 @@ describe("planCheckPass", () => {
       unreached: [{ path: "src/api.test.ts" }],
     });
     expect(pathsOf(pass.files)).toEqual(["src/api.ts", "src/db.ts"]);
+  });
+
+  it("plans a deslop pass's own check type over every file in a rubric language", () => {
+    const pass = planCheckPass(change, ROOMY, { checkType: "deslop", number: 1, unreached: [] });
+    expect(pass.entry?.categories).toEqual([]);
+    expect(pathsOf(pass.files)).toEqual(["src/api.ts", "src/api.test.ts", "src/db.ts"]);
+    expect(pass.checks.checks.map((c) => c.type)).not.toContain("maintainability");
   });
 
   it("reviews nothing for a check type that doesn't apply to the change", () => {

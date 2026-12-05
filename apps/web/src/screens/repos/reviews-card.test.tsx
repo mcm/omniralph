@@ -81,6 +81,7 @@ const savedCard = (body: ReviewsCardInput): ReviewsCard => ({
   enabled: body.reviewsEnabled,
   triggers: body.triggers,
   depth: body.depth,
+  deslop: body.deslop,
   pathExcludes: body.pathExcludes,
   reviewerInstructions: body.reviewerInstructions.trim(),
   documentation: body.documentation,
@@ -185,6 +186,8 @@ const withDocumentation = (values: Partial<ReviewsCard["documentation"]>) => {
 };
 const instructions = (card: HTMLElement) =>
   within(card).getByRole<HTMLTextAreaElement>("textbox", { name: "Reviewer instructions" });
+const deslopSwitch = (card: HTMLElement) =>
+  within(card).getByRole<HTMLButtonElement>("switch", { name: "Flag AI slop" });
 const reads = () => seen.filter((request) => request.method === "GET");
 const saves = () => seen.filter((request) => request.method === "PUT");
 const railRow = (name: string) =>
@@ -199,6 +202,7 @@ describe("the Reviews card", () => {
         enabled: true,
         triggers: { onOpen: true, onPush: false, drafts: true },
         depth: "standard",
+        deslop: false,
         pathExcludes: ["dist/**"],
         reviewerInstructions: "Be brief.",
         documentation: { check: "off", depth: "standard", updateTargets: "omniralph" },
@@ -293,6 +297,7 @@ describe("the Reviews card", () => {
       reviewsEnabled: true,
       triggers: { onOpen: true, onPush: true, drafts: false },
       depth: "deep",
+      deslop: false,
       pathExcludes: [],
       reviewerInstructions: "Check migrations.",
       documentation: { check: "off", depth: "standard", updateTargets: "omniralph" },
@@ -334,6 +339,9 @@ describe("the Reviews card", () => {
   });
 
   it("stages every trigger and skip path change, provider-worded", async () => {
+    // The deslop pass is on: the save sends it unchanged.
+    const detail = repoDetail(portalRow());
+    details[REPO_PORTAL] = { ...detail, reviews: { ...detail.reviews, deslop: true } };
     renderRepos();
     const card = await reviewsCard();
     const user = userEvent.setup();
@@ -354,6 +362,7 @@ describe("the Reviews card", () => {
       reviewsEnabled: true,
       triggers: { onOpen: false, onPush: false, drafts: true },
       depth: "standard",
+      deslop: true,
       pathExcludes: ["vendor/**"],
       reviewerInstructions: "",
       documentation: { check: "off", depth: "standard", updateTargets: "omniralph" },
@@ -361,6 +370,59 @@ describe("the Reviews card", () => {
     expect(
       within(card).getByRole<HTMLInputElement>("checkbox", { name: "Drafts too" }).checked,
     ).toBe(true);
+  });
+
+  it("shows the stored deslop setting, stages turning it on with its effect and saves it", async () => {
+    renderRepos();
+    const card = await reviewsCard();
+    expect(deslopSwitch(card).getAttribute("aria-checked")).toBe("false");
+    expect(deslopSwitch(card).getAttribute("aria-describedby")).toBeTruthy();
+    const user = userEvent.setup();
+    await user.click(deslopSwitch(card));
+    expect(pendingItems(card)).toEqual([
+      {
+        label: "Flag AI slop",
+        from: "Off",
+        to: "On",
+        effect:
+          "New reviews also flag comments, defensive code and casts that don't match the codebase.",
+      },
+    ]);
+    await user.click(within(card).getByRole("button", { name: "Save 1 change" }));
+    await waitFor(() => expect(saveBar(card)).toBeNull());
+    expect(saves()).toHaveLength(1);
+    expect(saves()[0]!.body).toEqual({
+      reviewsEnabled: true,
+      triggers: { onOpen: true, onPush: true, drafts: false },
+      depth: "standard",
+      deslop: true,
+      pathExcludes: [],
+      reviewerInstructions: "",
+      documentation: { check: "off", depth: "standard", updateTargets: "omniralph" },
+    });
+    expect(deslopSwitch(card).getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("stages turning the deslop setting off, and discards back to on", async () => {
+    const detail = repoDetail(portalRow());
+    details[REPO_PORTAL] = { ...detail, reviews: { ...detail.reviews, deslop: true } };
+    renderRepos();
+    const card = await reviewsCard();
+    expect(deslopSwitch(card).getAttribute("aria-checked")).toBe("true");
+    const user = userEvent.setup();
+    await user.click(deslopSwitch(card));
+    expect(pendingItems(card)).toEqual([
+      {
+        label: "Flag AI slop",
+        from: "On",
+        to: "Off",
+        effect: "New reviews won't flag AI slop.",
+      },
+    ]);
+    await user.click(within(card).getByRole("button", { name: "Discard" }));
+    expect(deslopSwitch(card).getAttribute("aria-checked")).toBe("true");
+    expect(saveBar(card)).toBeNull();
+    expect(saves()).toEqual([]);
   });
 
   it("stages a removed skip path with its effect and saves without it", async () => {
@@ -535,6 +597,7 @@ describe("the Reviews card", () => {
       within(card).getByRole<HTMLInputElement>("textbox", { name: "Skip paths" }).disabled,
     ).toBe(true);
     expect(instructions(card).disabled).toBe(true);
+    expect(deslopSwitch(card).disabled).toBe(true);
     await userEvent.setup().click(within(card).getByRole("switch", { name: "Reviews" }));
     expect(saveBar(card)).toBeNull();
   });

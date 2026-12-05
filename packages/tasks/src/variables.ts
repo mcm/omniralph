@@ -417,6 +417,14 @@ export const VARIABLES: readonly VariableDefinition[] = [
     description: "Check type of the review pass whose findings are verified (e.g. `security`).",
   },
   {
+    name: "verification.deslop",
+    source: "trigger",
+    trust: "trusted",
+    triggers: ["run.invoked"],
+    description:
+      "True when the verified pass is a deslop pass, whose findings are AI-generated code slop rather than defects.",
+  },
+  {
     name: "verification.pass",
     source: "trigger",
     trust: "trusted",

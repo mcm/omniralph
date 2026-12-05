@@ -16,6 +16,7 @@ export const REVIEW_CHECK_LABELS: Record<ReviewCheck["type"], string> = {
   performance: "Performance",
   compatibility: "Compatibility",
   maintainability: "Maintainability",
+  deslop: "Deslop",
 };
 
 /** The run's check type steps, in step order; none for a single-pass review. */

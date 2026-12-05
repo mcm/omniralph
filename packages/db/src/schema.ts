@@ -1030,6 +1030,8 @@ export const repositories = pgTable(
     reviewsEnabled: boolean("reviews_enabled").notNull().default(true),
     /** The depth its reviews run at: their model, token cap, file limit and exploration. */
     reviewDepth: reviewDepth("review_depth").notNull().default("standard"),
+    /** Its looped reviews also run the `deslop` check type, which flags AI-generated code slop. */
+    deslopCheck: boolean("deslop_check").notNull().default(false),
     triggers: jsonb("triggers")
       .$type<RepositoryTriggers>()
       .notNull()

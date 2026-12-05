@@ -6,6 +6,7 @@ import {
   buildPrompt,
   CHECK_TYPE_INTRO,
   checkGuidance,
+  checkTypeSection,
   fence,
   type ReviewConfig,
   type ReviewProfileConfig,
@@ -379,6 +380,35 @@ describe("buildPrompt for a check type", () => {
     }
     expect(checkGuidance("maintainability")).toContain("Use the category `correctness`");
     expect(checkGuidance("maintainability")).not.toContain("Report findings in the");
+  });
+
+  it("tells a deslop pass to report slop despite the shared rules, as low correctness findings", () => {
+    const guidance = checkGuidance("deslop");
+    expect(guidance).toContain(
+      "slop is reportable even though the shared rules say not to report style",
+    );
+    expect(guidance).toContain(
+      "its evidence is the slop at the cited lines and why it doesn't match the surrounding codebase",
+    );
+    expect(guidance).toContain(
+      "quick review limit to critical and high severity issues doesn't apply",
+    );
+    expect(guidance).toContain("the category `correctness` and the severity `low`");
+    expect(guidance).toContain("only reports findings: never change, commit or push the PR's code");
+    expect(guidance).not.toContain("Report findings in the");
+    for (const type of CHECK_TYPES.filter((t) => t !== "deslop")) {
+      expect(checkGuidance(type)).not.toContain("slop");
+    }
+  });
+
+  it("gives a deslop pass only the shared rubric sections", () => {
+    const section = checkTypeSection("deslop", ["typescript"]);
+    expect(section).toContain(checkGuidance("deslop"));
+    expect(headings(section)).toEqual([
+      "## Probing questions",
+      "## Do not report",
+      "## Evidence rule",
+    ]);
   });
 });
 

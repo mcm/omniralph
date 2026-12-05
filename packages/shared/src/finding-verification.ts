@@ -12,7 +12,11 @@
  */
 import { z } from "zod";
 import { FindingSeverity } from "./finding.js";
+import type { ReviewCheckType } from "./review-job.js";
 import type { QueryRunResult } from "./run-result.js";
+
+/** The check type whose verification confirms slop findings (`ReviewCheckType`). */
+const DESLOP_CHECK_TYPE = "deslop" satisfies ReviewCheckType;
 
 /** Job type of a review pass's finding verification run. */
 export const FINDING_VERIFICATION_JOB_TYPE = "review.verify-findings";
@@ -44,7 +48,9 @@ export type VerificationInputFinding = z.infer<typeof VerificationInputFinding>;
  * The `run.invoked` trigger context of a finding verification: the invoking
  * review run, its PR, the commits of the change (the checkout is of
  * `headSha`), the pass's check type and number, the files it reviewed (one
- * per line) and its findings.
+ * per line) and its findings. `deslop` is true for a deslop pass, so the
+ * verifier's prompt confirms slop findings instead of rejecting them as style
+ * (it defaults to false for a context stored before it existed).
  */
 export const FindingVerificationTriggerContext = z.object({
   invoker: z.object({ kind: z.literal("review-run"), id: z.uuid() }),
@@ -52,6 +58,7 @@ export const FindingVerificationTriggerContext = z.object({
   pr: z.object({ number: z.int() }),
   verification: z.object({
     checkType: z.string().min(1),
+    deslop: z.boolean().default(false),
     pass: z.int().min(1),
     baseSha: z.string().min(1),
     headSha: z.string().min(1),
@@ -89,6 +96,7 @@ export function findingVerificationContext(
     pr: { number: request.prNumber },
     verification: {
       checkType: request.checkType,
+      deslop: request.checkType === DESLOP_CHECK_TYPE,
       pass: request.pass,
       baseSha: request.baseSha,
       headSha: request.headSha,

@@ -43,6 +43,7 @@ import {
   documentationUpdateTargetsLabel,
   requestAbbreviation,
   requestNoun,
+  deslopEffect,
   reviewDepthEffect,
   reviewDraftsEffect,
   reviewerInstructionsEffect,
@@ -63,6 +64,7 @@ export interface ReviewsDraft {
   onPush: boolean;
   drafts: boolean;
   depth: ReviewDepth;
+  deslop: boolean;
   pathExcludes: string[];
   reviewerInstructions: string;
   documentationCheck: DocumentationCheckMode;
@@ -77,6 +79,7 @@ function toDraft(card: ReviewsCardData): ReviewsDraft {
     onPush: card.triggers.onPush,
     drafts: card.triggers.drafts,
     depth: card.depth,
+    deslop: card.deslop,
     pathExcludes: card.pathExcludes,
     reviewerInstructions: card.reviewerInstructions,
     documentationCheck: card.documentation.check,
@@ -91,6 +94,7 @@ export function reviewsInput(draft: ReviewsDraft): ReviewsCardInput {
     reviewsEnabled: draft.enabled,
     triggers: { onOpen: draft.onOpen, onPush: draft.onPush, drafts: draft.drafts },
     depth: draft.depth,
+    deslop: draft.deslop,
     pathExcludes: draft.pathExcludes,
     reviewerInstructions: draft.reviewerInstructions,
     documentation: {
@@ -117,6 +121,7 @@ export function reviewsChanges(
   if (draft.reviewerInstructions !== saved.reviewerInstructions) {
     changes.push(reviewerInstructionsEffect());
   }
+  if (draft.deslop !== saved.deslop) changes.push(deslopEffect(draft.deslop));
   if (draft.documentationCheck !== saved.documentationCheck) {
     changes.push(
       documentationCheckEffect(provider, saved.documentationCheck, draft.documentationCheck),
@@ -294,8 +299,8 @@ function DocumentationSection({
 
 /**
  * The Reviews card (Design rule 12): its switch, when reviews start, the depth with its
- * summary and "<Depth> review profile", skip paths, reviewer instructions and the
- * Documentation section (`DocumentationSection`), staged in its
+ * summary and "<Depth> review profile", skip paths, reviewer instructions, Flag AI slop
+ * and the Documentation section (`DocumentationSection`), staged in its
  * save bar with each change's effect and saved in one request
  * (`PUT /api/ui/repositories/{id}/reviews`). Members see it read-only.
  */
@@ -336,6 +341,8 @@ export function ReviewsCard({ detail, titleId }: { detail: RepositoryDetail; tit
   const depthLabelId = `${ids}-depth`;
   const skipPathsError = errorAt(fieldErrors, "pathExcludes");
   const skipPathsErrorId = `${ids}-skip-paths-error`;
+  const deslopLabelId = `${ids}-deslop`;
+  const deslopHelpId = `${ids}-deslop-help`;
 
   return (
     <Card
@@ -468,6 +475,29 @@ export function ReviewsCard({ detail, titleId }: { detail: RepositoryDetail; tit
             errorMessage={errorAt(fieldErrors, "reviewerInstructions")}
           />
         </Field>
+        <div className="or-field">
+          <div className="or-field__head">
+            <span id={deslopLabelId} className="or-field__label">
+              Flag AI slop
+            </span>
+            <p id={deslopHelpId} className="or-field__description">
+              Reviews also point out comments, defensive code and casts that don&apos;t match the
+              codebase.
+            </p>
+          </div>
+          <div className="or-field__control">
+            <Switch
+              aria-labelledby={deslopLabelId}
+              aria-describedby={deslopHelpId}
+              checked={draft.deslop}
+              disabled={disabled}
+              onCheckedChange={(checked) => set("deslop", checked)}
+            />
+            {errorAt(fieldErrors, "deslop") ? (
+              <p className="or-field-error">{errorAt(fieldErrors, "deslop")}</p>
+            ) : null}
+          </div>
+        </div>
         <DocumentationSection
           provider={provider}
           draft={draft}

@@ -76,6 +76,8 @@ export async function filterActiveAgentIds(
 export interface RepositorySettingsUpdate {
   /** The depth its reviews run at. */
   depth: ReviewDepth;
+  /** Whether its looped reviews also run the `deslop` check type; unchanged when left out. */
+  deslop?: boolean;
   triggers: RepositoryTriggers;
   pathExcludes: string[];
   /** Empty or null clears them. */
@@ -113,6 +115,7 @@ export async function updateRepositorySettings(
     .update(repositories)
     .set({
       reviewDepth: input.depth,
+      ...(input.deslop === undefined ? {} : { deslopCheck: input.deslop }),
       triggers: input.triggers,
       pathExcludes: input.pathExcludes,
       customInstructions: input.customInstructions?.trim() || null,
